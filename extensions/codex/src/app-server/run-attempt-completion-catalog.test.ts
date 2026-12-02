@@ -15,6 +15,7 @@ import {
   agentMessage,
   childTurnCompletedNotification,
   createClient,
+  createCompletionScope,
   createRuntime,
   directSpawnItem,
   threadRead,
@@ -87,10 +88,7 @@ it("retains the last terminal child's parent catalog through detached delivery w
     });
     params.agentDir = agentDir;
     params.timeoutMs = 60_000;
-    params.agentHarnessCompletionScope = {
-      requesterSessionKey: params.sessionKey!,
-      requesterAgentId: "main",
-    };
+    params.agentHarnessCompletionScope = createCompletionScope(params.sessionKey!);
     params.privateCompletion = completion ? true : undefined;
     setCodexTestModelSupportsTools(params, true);
     params.hostCapabilities = createCodexTestHostCapabilities({
