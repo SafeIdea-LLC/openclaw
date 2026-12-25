@@ -10,6 +10,7 @@ import stat
 
 MAX_HASH_BYTES = 64 * 1024 * 1024
 MAX_JSON_BYTES = 8 * 1024 * 1024
+MAX_SOURCE_BYTES_PER_TREE = 64 * 1024 * 1024
 WINDOW_BYTES = 64 * 1024
 LOGS = (
     "image-pull.log", "stage.creation.stderr", "stage.wait.stderr", "stage.log",
@@ -215,8 +216,8 @@ def source_message_catalog(source_root):
         return []
     root = Path(source_root).resolve()
     catalog = []
-    scanned = 0
-    for directory in ("src", "extensions/codex/src"):
+    for directory in ("extensions/codex", "src"):
+        scanned = 0
         for path in sorted((root / directory).rglob("*.ts")):
             relative = path.relative_to(root).as_posix()
             if path.is_symlink() or not path.resolve().is_relative_to(root):
@@ -224,9 +225,9 @@ def source_message_catalog(source_root):
             if ".test." in relative or ".test-support." in relative:
                 continue
             size = path.stat().st_size
-            scanned += size
-            if scanned > 64 * 1024 * 1024 or size > 1024 * 1024:
+            if size > 1024 * 1024 or scanned + size > MAX_SOURCE_BYTES_PER_TREE:
                 continue
+            scanned += size
             for number, line in enumerate(path.read_text().splitlines(), 1):
                 for match in re.finditer(r"[\"'`]([^\"'`\\]{24,240})", line):
                     literal = match[1].split("${", 1)[0].strip()

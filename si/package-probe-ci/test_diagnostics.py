@@ -1,7 +1,10 @@
 """Synthetic failure projection checks; execute only in qualification CI."""
 import json
 import unittest
-from diagnostics_v2 import classify, failure_progress, source_message_matches
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from diagnostics_v2 import classify, failure_progress, source_message_matches, source_message_catalog
 
 
 class FailureProgressTest(unittest.TestCase):
@@ -39,6 +42,19 @@ class FailureProgressTest(unittest.TestCase):
         self.assertNotIn(message, json.dumps(projected))
         self.assertEqual(source_message_matches(private, catalog), [])
         self.assertEqual(source_message_matches(None, catalog), [])
+
+    def test_source_budget_cannot_starve_native_plugin(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src").mkdir()
+            (root / "extensions/codex/src").mkdir(parents=True)
+            message = "Native request failed before initialization"
+            (root / "src/large.ts").write_text("x" * 200)
+            (root / "extensions/codex/harness.ts").write_text('throw new Error("' + message + '");')
+            with patch("diagnostics_v2.MAX_SOURCE_BYTES_PER_TREE", 128):
+                catalog = source_message_catalog(root)
+            self.assertEqual(source_message_matches(message, catalog), [
+                {"source": "extensions/codex/harness.ts", "line": 1}])
 
     def test_untrusted_types_and_values_stay_bounded(self):
         projected = failure_progress({"phases": [None, {"terminal": {
