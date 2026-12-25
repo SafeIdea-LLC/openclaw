@@ -1,7 +1,7 @@
 """Synthetic failure projection checks; execute only in qualification CI."""
 import json
 import unittest
-from diagnostics_v2 import classify, failure_progress
+from diagnostics_v2 import classify, failure_progress, source_message_matches
 
 
 class FailureProgressTest(unittest.TestCase):
@@ -28,6 +28,17 @@ class FailureProgressTest(unittest.TestCase):
         self.assertEqual(projected["nativeFailureSignals"], ["thread/start", "unknown variant", "Invalid request", "approvalPolicy"])
         self.assertNotIn(private, json.dumps(projected))
         self.assertEqual(classify(private)["nativeFailureSignals"], [])
+
+    def test_source_matches_export_locations_only(self):
+        private = "SYNTHETIC_PRIVATE_SENTINEL_78254"
+        message = "Native request failed before initialization"
+        catalog = [(message, "src/example.ts", 12)]
+        projected = source_message_matches(message + private, catalog)
+        self.assertEqual(projected, [{"source": "src/example.ts", "line": 12}])
+        self.assertNotIn(private, json.dumps(projected))
+        self.assertNotIn(message, json.dumps(projected))
+        self.assertEqual(source_message_matches(private, catalog), [])
+        self.assertEqual(source_message_matches(None, catalog), [])
 
     def test_untrusted_types_and_values_stay_bounded(self):
         projected = failure_progress({"phases": [None, {"terminal": {

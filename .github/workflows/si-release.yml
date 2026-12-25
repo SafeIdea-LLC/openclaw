@@ -400,6 +400,7 @@ jobs:
         run: |
           set +e
           python3 .si-harness/si/package-probe-ci/diagnostics_v2.py \
+            --source-root "$GITHUB_WORKSPACE" \
             --evidence "$RUNNER_TEMP/si-package-probe" \
             --output-dir "$RUNNER_TEMP/si-package-probe-diagnostics"
           collector_exit=$?

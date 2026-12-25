@@ -209,7 +209,49 @@ def capture(root, relative, want_json=False):
         return receipt, None
 
 
-def failure_progress(result):
+def source_message_catalog(source_root):
+    """Index literal prefixes in pinned source as locations, never execute source."""
+    if source_root is None:
+        return []
+    root = Path(source_root).resolve()
+    catalog = []
+    scanned = 0
+    for directory in ("src", "extensions/codex/src"):
+        for path in sorted((root / directory).rglob("*.ts")):
+            relative = path.relative_to(root).as_posix()
+            if path.is_symlink() or not path.resolve().is_relative_to(root):
+                continue
+            if ".test." in relative or ".test-support." in relative:
+                continue
+            size = path.stat().st_size
+            scanned += size
+            if scanned > 64 * 1024 * 1024 or size > 1024 * 1024:
+                continue
+            for number, line in enumerate(path.read_text().splitlines(), 1):
+                for match in re.finditer(r"[\"'`]([^\"'`\\]{24,240})", line):
+                    literal = match[1].split("${", 1)[0].strip()
+                    if len(literal) >= 24 and " " in literal:
+                        catalog.append((literal, relative, number))
+    return catalog
+
+
+def source_message_matches(value, catalog):
+    """Return only pinned source locations; captured strings never leave the runner."""
+    if not isinstance(value, str):
+        return []
+    sample = value[:WINDOW_BYTES] + value[-WINDOW_BYTES:]
+    matches = []
+    seen = set()
+    for literal, path, line in sorted(catalog, key=lambda item: -len(item[0])):
+        if literal in sample and (path, line) not in seen:
+            matches.append({"source": path, "line": line})
+            seen.add((path, line))
+            if len(matches) == 8:
+                break
+    return matches
+
+
+def failure_progress(result, catalog=()):
     """Project failure context without exporting terminal messages or tool output."""
     phases = result.get("phases")
     phases = phases if isinstance(phases, list) else []
@@ -227,6 +269,7 @@ def failure_progress(result):
             "errorKind": kind if isinstance(kind, str) and kind in {"refusal", "timeout", "rate_limit", "context_length", "unknown"} else "UNAVAILABLE",
             "yielded": terminal.get("yielded") is True,
             "error": classify(terminal.get("errorMessage")),
+            "sourceMessageMatches": source_message_matches(terminal.get("errorMessage"), catalog),
             "providerDetail": {key: classify(detail.get(key)) for key in (
                 "providerErrorCode", "providerErrorType", "providerErrorMessagePreview")},
         })
@@ -240,13 +283,17 @@ def failure_progress(result):
     return {"terminals": terminals, "counts": counts}
 
 
-def summarize(root):
+def summarize(root, source_root=None):
+    catalog = source_message_catalog(source_root)
     root = Path(root).resolve()
     receipts, logs, objects, exits = [], {}, {}, {}
     for relative in LOGS:
         receipt, raw = capture(root, relative)
         receipts.append(receipt)
         logs[relative] = {"captureStatus": receipt["status"], "diagnostic": classify(raw)}
+        if relative == "proof/native-continuation.log" and raw:
+            error_lines = "\n".join(line for line in raw.splitlines() if re.search(r"(?i)error|failed|unsupported", line))
+            logs[relative]["sourceMessageMatches"] = source_message_matches(error_lines, catalog)
         # The probe prints this compact final object even if its large persisted
         # result exceeds our JSON budget. Arbitrary fields are never exported.
         if relative == "runtime.log" and raw:
@@ -349,7 +396,7 @@ def summarize(root):
         "probe": {"status": status if isinstance(status, str) and status in statuses else "UNAVAILABLE",
                   "error": classify(result.get("error")), "providerError": classify(result.get("providerError")),
                   "providerSocketError": classify(result.get("providerSocketError"))},
-        "failureProgress": failure_progress(result),
+        "failureProgress": failure_progress(result, catalog),
         "pluginInspection": {"status": plugin_status,
                              "error": classify(selected.get("error"))},
         "logDiagnostics": logs, "captureChecksums": receipts,
@@ -478,14 +525,14 @@ def success_evidence(root):
     }
 
 
-def emit_diagnostics(evidence, output_dir):
+def emit_diagnostics(evidence, output_dir, source_root=None):
     output = Path(output_dir)
     output.mkdir(parents=True, exist_ok=True)
     success = None
     success_payload = None
     collector_exit = 0
     try:
-        summary = summarize(evidence)
+        summary = summarize(evidence, source_root)
         if summary["harness"]["status"] == "PASS":
             try:
                 success = success_evidence(evidence)
@@ -526,5 +573,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--evidence", required=True)
     parser.add_argument("--output-dir", required=True)
+    parser.add_argument("--source-root")
     arguments = parser.parse_args()
-    raise SystemExit(emit_diagnostics(arguments.evidence, arguments.output_dir))
+    raise SystemExit(emit_diagnostics(arguments.evidence, arguments.output_dir, arguments.source_root))
