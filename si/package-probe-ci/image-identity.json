@@ -1,0 +1,13 @@
+{
+  "observedDate": "2026-12-25",
+  "registry": "registry-1.docker.io",
+  "repository": "library/node",
+  "tag": "24.24.0-bookworm",
+  "indexDigest": "sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f",
+  "platform": "linux/amd64",
+  "platformManifestDigest": "sha256:6d0f2491e51b4048eed896495be5b492622e469ccfd8f232ca01304ad639c40c",
+  "image": "node@sha256:6d0f2491e51b4048eed896495be5b492622e469ccfd8f232ca01304ad639c40c",
+  "officialSource": "https://github.com/nodejs/docker-node/tree/b2c4882ec26580c99b471818debd76e04aac40d7/24/bookworm",
+  "manifestCreated": "2026-12-19T05:16:52Z",
+  "evidence": "Read-only public registry index request; no image pull or execution performed"
+}
