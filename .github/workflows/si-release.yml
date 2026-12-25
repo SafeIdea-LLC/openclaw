@@ -97,14 +97,8 @@ jobs:
           node scripts/check-no-conflict-markers.mjs
 
       - name: Generate and verify configuration inventory
-        env:
-          SOURCE_ONLY: ${{ inputs.test_ref != '' }}
         run: |
-          if [[ "$SOURCE_ONLY" == "true" ]]; then
-            pnpm config:docs:gen --accept-growth=core:2735
-          else
-            pnpm config:docs:gen
-          fi
+          pnpm config:docs:gen
           pnpm config:docs:check
           cp docs/.generated/config-baseline.counts.json docs/.generated/config-baseline.sha256 out/evidence/
           git diff -- docs/.generated/config-baseline.counts.json docs/.generated/config-baseline.sha256 > out/evidence/generated-config.diff
