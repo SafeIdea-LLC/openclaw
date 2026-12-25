@@ -167,7 +167,7 @@ it.each(["direct", "nested"] as const)(
       params.trigger = "user";
       params.timeoutMs = 20000;
       setCodexTestModelSupportsTools(params, true);
-      const execute = vi.fn((callId: string) => callId);
+      const execute = vi.fn((observedCallId: string) => observedCallId);
       setCodexTestToolFactory(params, (options) => [
         {
           ...createRuntimeDynamicTool("sessions_yield"),
