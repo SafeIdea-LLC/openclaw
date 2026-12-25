@@ -6,7 +6,13 @@ import "../../styles/settings.css";
 import { createSignal } from "solid-js";
 import { assert, expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
-import { applyControlUiFaviconImage } from "../../app/control-ui-environment-presentation.runtime.ts";
+import { initializeControlUiDocumentHead } from "../../app/control-ui-document-head.ts";
+import {
+  applyControlUiFaviconImage,
+  invalidateControlUiFaviconPalette,
+  syncControlUiFavicon,
+} from "../../app/control-ui-environment-presentation.runtime.ts";
+import { currentThemeBranding, setCurrentThemeBranding } from "../../app/theme-branding.ts";
 import { LOBSTER_PET_PALETTES } from "../../components/lobster-pet-palettes.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
@@ -81,6 +87,86 @@ it("groups three equally sized, platform-labeled masks that use artwork independ
   flush();
   expect(round.src).toBe(selected);
   expect(rounded.src).toBe(selected);
+});
+
+it("restores server-owned artwork in the default, tab and Home Screen previews after personal reset", async () => {
+  const root = document.documentElement;
+  const attributes = ["data-openclaw-app-identity", "data-openclaw-app-icon"].map(
+    (name) => [name, root.getAttribute(name)] as const,
+  );
+  const branding = currentThemeBranding();
+  const links: HTMLLinkElement[] = [];
+  onTestFinished(() => {
+    applyControlUiFaviconImage(null);
+    for (const link of links) {
+      link.remove();
+    }
+    for (const [name, value] of attributes) {
+      if (value === null) {
+        root.removeAttribute(name);
+      } else {
+        root.setAttribute(name, value);
+      }
+    }
+    setCurrentThemeBranding(branding);
+    initializeControlUiDocumentHead();
+    invalidateControlUiFaviconPalette();
+    syncControlUiFavicon();
+  });
+  root.setAttribute("data-openclaw-app-identity", "true");
+  root.setAttribute("data-openclaw-app-icon", "true");
+  setCurrentThemeBranding({ ...branding, brandIcon: "proof-theme" });
+  for (const [id, rel, size] of [
+    ["openclaw-favicon-svg", "icon", 32],
+    ["openclaw-apple-touch-icon", "apple-touch-icon", 180],
+  ] as const) {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = size;
+    const drawing = canvas.getContext("2d")!;
+    drawing.fillStyle = "orange";
+    drawing.fillRect(0, 0, size, size);
+    const link = document.createElement("link");
+    Object.assign(link, { id, rel, type: "image/png", href: canvas.toDataURL("image/png") });
+    document.head.append(link);
+    links.push(link);
+  }
+  const [favicon, appleLink] = links;
+  assert(favicon && appleLink);
+  const defaultFavicon = favicon.href;
+  const defaultApple = appleLink.href;
+  initializeControlUiDocumentHead();
+  invalidateControlUiFaviconPalette();
+  syncControlUiFavicon();
+  const { container, button } = setup();
+  const defaultImage = () => button("Default").querySelector<HTMLImageElement>("img")?.src;
+  const tab = container.querySelector<HTMLImageElement>('img[alt="Browser favicon"]')!;
+  const home = container.querySelectorAll<HTMLImageElement>(
+    ".settings-tab-icon__home-screen-masks img",
+  );
+  const apple = home[0];
+  assert(apple);
+  expect(defaultImage()).toBe(defaultFavicon);
+  expect(tab.src).toBe(defaultFavicon);
+  expect([...home].map((image) => image.src)).toEqual(Array(3).fill(defaultApple));
+
+  const avatar = new Image();
+  avatar.src = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="green"/></svg>')}`;
+  await avatar.decode();
+  applyControlUiFaviconImage(avatar, "circle");
+  await waitForSolid(() => {
+    expect(tab.src).not.toBe(defaultFavicon);
+    expect(tab.src.startsWith("data:image/png;base64,")).toBe(true);
+    expect(apple.src).not.toBe(defaultApple);
+    expect([...home].map((image) => image.src)).toEqual(Array(3).fill(appleLink.href));
+  });
+  expect(defaultImage()).toBe(defaultFavicon);
+  applyControlUiFaviconImage(null);
+  await waitForSolid(() => {
+    expect(defaultImage()).toBe(defaultFavicon);
+    expect(tab.src).toBe(defaultFavicon);
+    expect([...home].map((image) => image.src)).toEqual(Array(3).fill(defaultApple));
+    expect(appleLink.href).toBe(defaultApple);
+  });
 });
 
 it.each([

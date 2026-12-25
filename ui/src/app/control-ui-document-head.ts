@@ -3,6 +3,7 @@ import { inferControlUiPublicAssetPath } from "./public-assets.ts";
 type ControlUiDocumentHead = {
   readonly themeColors: readonly HTMLMetaElement[];
   readonly favicons: readonly HTMLLinkElement[];
+  readonly appFaviconHref?: string;
   readonly appleTouchIcon?: { readonly link: HTMLLinkElement; readonly defaultHref: string };
 };
 
@@ -22,6 +23,7 @@ export function initializeControlUiDocumentHead(): void {
   }
   const preserveIdentity = document.documentElement.hasAttribute("data-openclaw-app-identity");
   const favicons: HTMLLinkElement[] = [];
+  let appFaviconHref: string | undefined;
   let appleTouchIcon: ControlUiDocumentHead["appleTouchIcon"];
   for (const [id, asset] of [
     ["openclaw-favicon-svg", "favicon.svg"],
@@ -37,12 +39,15 @@ export function initializeControlUiDocumentHead(): void {
       }
       if (link.rel === "icon") {
         favicons.push(link);
+        if (document.documentElement.hasAttribute("data-openclaw-app-icon")) {
+          appFaviconHref ??= href;
+        }
       } else if (asset === "apple-touch-icon.png") {
         appleTouchIcon = { link, defaultHref: href };
       }
     }
   }
-  bindControlUiDocumentHead({ themeColors, favicons, appleTouchIcon });
+  bindControlUiDocumentHead({ themeColors, favicons, appFaviconHref, appleTouchIcon });
 }
 
 export function controlUiDocumentHead(): ControlUiDocumentHead {
