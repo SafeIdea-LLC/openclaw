@@ -85,9 +85,16 @@ jobs:
           fi
           pnpm format:check "${changed_files[@]}"
 
-      - name: Validate workflows
+      - name: Validate fork workflow
         if: ${{ inputs.test_ref == '' }}
-        run: pnpm check:workflows
+        run: |
+          go run github.com/rhysd/actionlint/cmd/actionlint@011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7 .github/workflows/si-release.yml
+          python3 -m venv "$RUNNER_TEMP/si-workflow-lint"
+          "$RUNNER_TEMP/si-workflow-lint/bin/python" -m pip install --disable-pip-version-check pre-commit==4.7.0
+          "$RUNNER_TEMP/si-workflow-lint/bin/python" -m pre_commit run --config .pre-commit-config.yaml zizmor --files .github/workflows/si-release.yml
+          node scripts/generate-ci-git-owner.mts --check
+          python3 scripts/check-composite-action-input-interpolation.py
+          node scripts/check-no-conflict-markers.mjs
 
       - name: Generate and verify configuration inventory
         env:
