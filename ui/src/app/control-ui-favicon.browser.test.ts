@@ -56,9 +56,14 @@ beforeEach(() => {
   previousIcons = Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="icon"]'));
   previousIcons.forEach((icon) => icon.remove());
   previousTitle = document.title;
-  previousAttributes = ["style", "data-theme", "data-theme-mode", "data-theme-mascot"].map(
-    (name) => [name, root.getAttribute(name)],
-  );
+  previousAttributes = [
+    "style",
+    "data-theme",
+    "data-theme-mode",
+    "data-theme-mascot",
+    "data-openclaw-app-identity",
+    "data-openclaw-app-icon",
+  ].map((name) => [name, root.getAttribute(name)]);
   previousBranding = currentThemeBranding();
   root.dataset.theme = "dark";
   root.dataset.themeMode = "dark";
@@ -159,49 +164,61 @@ it("keeps personal artwork SVG-preferred without cropping or changing its status
   expectOriginals();
 });
 
-it("changes favicon shapes and badges without changing the full-square Apple touch PNG", async () => {
-  const personal = await artwork();
-  applyControlUiFaviconImage(personal, "circle");
-  expect(appleIcon.href.startsWith("data:image/png;base64,")).toBe(true);
-  const touchHref = appleIcon.href;
-  const touch = await imageFrom(touchHref);
-  expect([touch.naturalWidth, touch.naturalHeight]).toEqual([180, 180]);
-  const touchDrawing = drawingContext(180);
-  touchDrawing.drawImage(touch, 0, 0);
-  expect([...touchDrawing.getImageData(0, 0, 1, 1).data]).toEqual([32, 36, 44, 255]);
-  expect([...touchDrawing.getImageData(90, 90, 1, 1).data]).toEqual([180, 40, 110, 255]);
-  expect([...touchDrawing.getImageData(0, 90, 1, 1).data]).toEqual([180, 40, 110, 255]);
-  const drawing = drawingContext();
-  const pixels = async () => {
-    await Promise.resolve();
-    const result = await imageFrom(svgIcon.href);
-    drawing.clearRect(0, 0, 32, 32);
-    drawing.drawImage(result, 0, 0);
-    expect(pngIcon.href).toBe(svgIcon.href);
-    return (x: number, y: number) => [...drawing.getImageData(x, y, 1, 1).data];
-  };
-  for (const shape of ["rounded", "circle", "square"] as const) {
-    applyControlUiFaviconImage(personal, shape);
+it.each([false, true])(
+  "preserves Apple touch artwork and restores its default (gateway branding: %s)",
+  async (branded) => {
+    const expectedAppleHref = branded
+      ? new URL("/control/app-icon-180.png?v=identity", document.baseURI).href
+      : originalAppleHref;
+    if (branded) {
+      root.setAttribute("data-openclaw-app-identity", "true");
+      root.setAttribute("data-openclaw-app-icon", "true");
+      appleIcon.href = expectedAppleHref;
+      initializeControlUiDocumentHead();
+    }
+    const personal = await artwork();
+    applyControlUiFaviconImage(personal, "circle");
+    expect(appleIcon.href.startsWith("data:image/png;base64,")).toBe(true);
+    const touchHref = appleIcon.href;
+    const touch = await imageFrom(touchHref);
+    expect([touch.naturalWidth, touch.naturalHeight]).toEqual([180, 180]);
+    const touchDrawing = drawingContext(180);
+    touchDrawing.drawImage(touch, 0, 0);
+    expect([...touchDrawing.getImageData(0, 0, 1, 1).data]).toEqual([32, 36, 44, 255]);
+    expect([...touchDrawing.getImageData(90, 90, 1, 1).data]).toEqual([180, 40, 110, 255]);
+    expect([...touchDrawing.getImageData(0, 90, 1, 1).data]).toEqual([180, 40, 110, 255]);
+    const drawing = drawingContext();
+    const pixels = async () => {
+      await Promise.resolve();
+      const result = await imageFrom(svgIcon.href);
+      drawing.clearRect(0, 0, 32, 32);
+      drawing.drawImage(result, 0, 0);
+      expect(pngIcon.href).toBe(svgIcon.href);
+      return (x: number, y: number) => [...drawing.getImageData(x, y, 1, 1).data];
+    };
+    for (const shape of ["rounded", "circle", "square"] as const) {
+      applyControlUiFaviconImage(personal, shape);
+      applyControlUiFaviconStatus("idle");
+      const pixel = await pixels();
+      expect(pixel(16, 16)).toEqual([180, 40, 110, 255]);
+      expect(pixel(0, 0)[3]).toBe(0);
+      expect(pixel(16, 1)[3]).toBe(shape === "square" ? 0 : 255);
+      expect(pixel(3, 3)[3]).toBe(shape === "rounded" ? 255 : 0);
+      const previews = controlUiIconPreviews.read();
+      applyControlUiFaviconStatus("working");
+      const activePixel = await pixels();
+      expect(activePixel(25, 25)).toEqual([80, 120, 160, 255]);
+      expect(activePixel(27, 27)).toEqual([80, 120, 160, 255]);
+      expect(appleIcon.href).toBe(touchHref);
+      expect(controlUiIconPreviews.read()).toBe(previews);
+      expect(previews.appleTouch).toBe(touchHref);
+    }
+    applyControlUiFaviconImage(null);
     applyControlUiFaviconStatus("idle");
-    const pixel = await pixels();
-    expect(pixel(16, 16)).toEqual([180, 40, 110, 255]);
-    expect(pixel(0, 0)[3]).toBe(0);
-    expect(pixel(16, 1)[3]).toBe(shape === "square" ? 0 : 255);
-    expect(pixel(3, 3)[3]).toBe(shape === "rounded" ? 255 : 0);
-    const previews = controlUiIconPreviews.read();
-    applyControlUiFaviconStatus("working");
-    const activePixel = await pixels();
-    expect(activePixel(25, 25)).toEqual([80, 120, 160, 255]);
-    expect(activePixel(27, 27)).toEqual([80, 120, 160, 255]);
-    expect(appleIcon.href).toBe(touchHref);
-    expect(controlUiIconPreviews.read()).toBe(previews);
-    expect(previews.appleTouch).toBe(touchHref);
-  }
-  applyControlUiFaviconImage(null);
-  applyControlUiFaviconStatus("idle");
-  expectOriginals();
-  expect(appleIcon.href).toBe(originalAppleHref);
-});
+    expectOriginals();
+    expect(appleIcon.href).toBe(expectedAppleHref);
+  },
+);
 
 async function imageFrom(src: string) {
   const image = new Image();

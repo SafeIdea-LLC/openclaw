@@ -36,7 +36,7 @@ export function createCodexAttemptLifecycleController(
   type TerminalToolRelease = NonNullable<typeof state.pendingTerminalDynamicToolRelease>;
   type ModelResponse = {
     closed: boolean;
-    calls: Map<string, { direct: boolean; result?: TerminalToolRelease }>;
+    calls: Map<string, { direct: boolean; outputPending: boolean; result?: TerminalToolRelease }>;
   };
   let modelResponse: ModelResponse | undefined;
   let independentTerminalRelease: TerminalToolRelease | undefined;
@@ -81,7 +81,9 @@ export function createCodexAttemptLifecycleController(
       if (
         modelResponse &&
         (!modelResponse.closed ||
-          [...modelResponse.calls.values()].some((call) => call.direct && !call.result))
+          [...modelResponse.calls.values()].some(
+            (call) => call.outputPending || (call.direct && !call.result),
+          ))
       ) {
         return;
       }
@@ -264,6 +266,15 @@ export function createCodexAttemptLifecycleController(
     }
     const callId = readRawResponseToolCallId(notification);
     const item = notificationParams.item;
+    if (item.type === "function_call_output" || item.type === "custom_tool_call_output") {
+      const recordedCall =
+        typeof item.call_id === "string" ? modelResponse?.calls.get(item.call_id) : undefined;
+      if (recordedCall) {
+        recordedCall.outputPending = false;
+        scheduleTerminalDynamicToolReleaseCheck();
+      }
+      return;
+    }
     const startsModelResponse =
       callId !== undefined ||
       item.type === "reasoning" ||
@@ -278,6 +289,7 @@ export function createCodexAttemptLifecycleController(
     if (callId && !modelResponse.calls.has(callId)) {
       modelResponse.calls.set(callId, {
         direct: item.namespace === CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
+        outputPending: item.type === "function_call" || item.type === "custom_tool_call",
       });
     }
   };

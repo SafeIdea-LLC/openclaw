@@ -1,0 +1,261 @@
+name: si-release
+
+on:
+  push:
+    branches: ["release/2026.12.20-si"]
+  workflow_dispatch:
+    inputs:
+      test_ref:
+        description: "Optional pinned integration SHA for source checks only; blank builds this stable candidate"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: si-release-${{ github.ref }}-${{ inputs.test_ref || 'stable' }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      OPENCLAW_DOCKER_PACKAGE_BUILD_TIMEOUT_MS: "5400000"
+    steps:
+      - name: Check out exact product source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.test_ref || github.sha }}
+          persist-credentials: false
+
+      - name: Check out qualification harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .si-harness
+          persist-credentials: false
+          sparse-checkout: si
+
+      - name: Record identities
+        id: source
+        env:
+          REQUESTED_TEST_REF: ${{ inputs.test_ref }}
+        run: |
+          if [[ -n "$REQUESTED_TEST_REF" && ! "$REQUESTED_TEST_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "test_ref must be an immutable full commit SHA" >&2
+            exit 1
+          fi
+          mkdir -p out/evidence
+          git rev-parse HEAD | tee out/evidence/source-sha.txt
+          git -C .si-harness rev-parse HEAD > out/evidence/harness-sha.txt
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up pinned Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.24.0"
+
+      - name: Set up pinned Bun parity runtime
+        uses: ./.github/actions/setup-test-bun
+        with:
+          cache-mode: off
+
+      - name: Enable pinned package manager and install
+        run: |
+          corepack enable
+          corepack prepare "$(node -p 'require("./package.json").packageManager')" --activate
+          pnpm install --frozen-lockfile
+
+      - name: Check formatting of carried changes
+        env:
+          SI_BASE_SHA: ${{ inputs.test_ref != '' && '25c2f519d05012ff7c7f003eef19b16520abd4d9' || '23b5b23cd946fc0ee2bdef0a5aed6b47a86b4ddd' }}
+        run: |
+          git fetch --no-tags --depth=1 https://github.com/openclaw/openclaw.git "$SI_BASE_SHA"
+          mapfile -d '' changed_files < <(git diff --name-only -z --diff-filter=ACMR "$SI_BASE_SHA" HEAD)
+          if (( ${#changed_files[@]} == 0 )); then
+            echo "No carried changes found against the pinned upstream base" >&2
+            exit 1
+          fi
+          pnpm format:check "${changed_files[@]}"
+
+      - name: Validate fork workflow
+        if: ${{ inputs.test_ref == '' }}
+        run: |
+          go run github.com/rhysd/actionlint/cmd/actionlint@011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7 .github/workflows/si-release.yml
+          python3 -m venv "$RUNNER_TEMP/si-workflow-lint"
+          "$RUNNER_TEMP/si-workflow-lint/bin/python" -m pip install --disable-pip-version-check pre-commit==4.7.0
+          "$RUNNER_TEMP/si-workflow-lint/bin/python" -m pre_commit run --config .pre-commit-config.yaml zizmor --files .github/workflows/si-release.yml
+          node scripts/generate-ci-git-owner.mts --check
+          python3 scripts/check-composite-action-input-interpolation.py
+          node scripts/check-no-conflict-markers.mjs
+
+      - name: Generate and verify configuration inventory
+        run: |
+          pnpm config:docs:gen
+          pnpm config:docs:check
+          cp docs/.generated/config-baseline.counts.json docs/.generated/config-baseline.sha256 out/evidence/
+          git diff -- docs/.generated/config-baseline.counts.json docs/.generated/config-baseline.sha256 > out/evidence/generated-config.diff
+
+      - name: Changelog packaging regressions
+        if: ${{ inputs.test_ref == '' }}
+        run: pnpm test test/scripts/package-changelog.test.ts --maxWorkers=1
+
+      - name: Focused branding checks
+        run: |
+          pnpm test src/config/gateway-app-identity.test.ts src/gateway/control-ui-app-identity.http.test.ts ui/src/app/control-ui-document-head.test.ts ui/src/app/control-ui-favicon-artwork.test.ts --maxWorkers=1
+
+      - name: Native yield-output regression
+        run: pnpm test extensions/codex/src/app-server/run-attempt.yield-output.native.test.ts --maxWorkers=1
+
+      - name: Capture stable guard-removal control
+        if: ${{ inputs.test_ref == '' }}
+        run: |
+          controller=extensions/codex/src/app-server/run-attempt-lifecycle-controller.ts
+          cp "$controller" "$RUNNER_TEMP/si-candidate-controller.ts"
+          restore_controller() { cp "$RUNNER_TEMP/si-candidate-controller.ts" "$controller"; }
+          trap restore_controller EXIT
+          git fetch --no-tags --depth=1 https://github.com/openclaw/openclaw.git 23b5b23cd946fc0ee2bdef0a5aed6b47a86b4ddd
+          git show "23b5b23cd946fc0ee2bdef0a5aed6b47a86b4ddd:$controller" > "$controller"
+          set +e
+          pnpm test extensions/codex/src/app-server/run-attempt.yield-output.native.test.ts --maxWorkers=1 > out/evidence/guard-removal-control.log 2>&1
+          control_exit=$?
+          set -e
+          printf '%s\n' "$control_exit" > out/evidence/guard-removal-control.exit
+          printf '%s\n' 'Isolated controller replacement only; not full stock comparison. Manual failure-attribution review required. Nonzero alone is not evidence of the expected regression.' > out/evidence/guard-removal-control-scope.txt
+          restore_controller
+          cmp "$controller" "$RUNNER_TEMP/si-candidate-controller.ts"
+          trap - EXIT
+
+      - name: Retain native control evidence before later gates
+        if: ${{ always() && inputs.test_ref == '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: si-native-control-${{ steps.source.outputs.sha }}
+          path: |
+            out/evidence/guard-removal-control.*
+            out/evidence/source-sha.txt
+            out/evidence/harness-sha.txt
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Focused continuation checks
+        run: |
+          pnpm test \
+            extensions/codex/src/app-server/run-attempt-lifecycle-controller.output-receipt.test.ts \
+            extensions/codex/src/app-server/run-attempt-lifecycle-controller.test.ts \
+            extensions/codex/src/app-server/run-attempt-lifecycle-controller.steering.test.ts \
+            extensions/codex/src/app-server/native-subagent-completion-delivery.contention.test.ts \
+            extensions/codex/src/app-server/run-attempt-completion-catalog.test.ts \
+            extensions/codex/src/app-server/run-attempt-parent-continuation.test.ts \
+            --maxWorkers=1
+
+      - name: Integration continuation siblings
+        if: ${{ inputs.test_ref != '' }}
+        run: |
+          pnpm test \
+            extensions/codex/src/app-server/run-attempt-wait-yield-receipt.test.ts \
+            extensions/codex/src/app-server/native-subagent-monitor.completion-delivery.test.ts \
+            extensions/codex/src/app-server/native-subagent-delivery-receipts.test.ts \
+            --maxWorkers=1
+
+      - name: Prepare Chromium and check browser favicon restoration
+        run: |
+          node --import ./scripts/tsx.mjs scripts/ensure-playwright-chromium.mts
+          pnpm test ui/src/app/control-ui-favicon.browser.test.ts ui/src/pages/config/view-tab-icon.browser.test.tsx --maxWorkers=1
+
+      - name: Lint carried source with matching owners
+        env:
+          SI_BASE_SHA: ${{ inputs.test_ref != '' && '25c2f519d05012ff7c7f003eef19b16520abd4d9' || '23b5b23cd946fc0ee2bdef0a5aed6b47a86b4ddd' }}
+          OPENCLAW_LOCAL_CHECK: "0"
+        run: |
+          set -euo pipefail
+          core=(); extensions=(); scripts=(); script_tests=(); resource_tests=(); fork_scripts=()
+          while IFS= read -r -d '' file; do
+            case "$file" in
+              *.ts|*.tsx|*.mts|*.cts|*.js|*.jsx|*.mjs|*.cjs) ;;
+              *) continue ;;
+            esac
+            case "$file" in
+              src/*|ui/*|packages/*) core+=("$file") ;;
+              extensions/*) extensions+=("$file") ;;
+              scripts/*) scripts+=("$file") ;;
+              test/scripts/package-changelog.test.ts) script_tests+=("$file") ;;
+              test/vitest/*.mjs) resource_tests+=("$file") ;;
+              si/*.mjs|si/*/*.mjs) fork_scripts+=("$file") ;;
+              *) echo "Unclassified carried lint source: $file" >&2; exit 1 ;;
+            esac
+          done < <(git diff --name-only -z --diff-filter=ACMR "$SI_BASE_SHA" HEAD)
+          if (( ${#core[@]} )); then
+            node scripts/run-oxlint.mjs --tsconfig config/tsconfig/oxlint.core.json "${core[@]}"
+          fi
+          if (( ${#extensions[@]} )); then
+            node scripts/run-oxlint.mjs --tsconfig extensions/tsconfig.json "${extensions[@]}"
+          fi
+          if (( ${#scripts[@]} )); then
+            node scripts/run-oxlint.mjs --tsconfig config/tsconfig/oxlint.scripts.json "${scripts[@]}"
+          fi
+          if (( ${#script_tests[@]} )); then
+            node scripts/run-oxlint.mjs --tsconfig test/tsconfig/tsconfig.test.root.scripts.json "${script_tests[@]}"
+          fi
+          if (( ${#resource_tests[@]} )); then
+            node scripts/run-oxlint.mjs --openclaw-focused-config --config config/oxlint/resource-safety.json "${resource_tests[@]}"
+          fi
+          if (( ${#fork_scripts[@]} )); then
+            node scripts/run-oxlint.mjs "${fork_scripts[@]}"
+          fi
+
+      - name: Production types
+        run: |
+          pnpm tsgo:core
+          pnpm tsgo:ui
+          pnpm tsgo:extensions
+
+      - name: Build frozen stable package
+        if: ${{ inputs.test_ref == '' }}
+        env:
+          GIT_COMMIT: ${{ steps.source.outputs.sha }}
+        run: |
+          cp .si-harness/si/RELEASE_NOTES.md CHANGELOG/2026.12.21-si.1.md
+          cp CHANGELOG/2026.12.21-si.1.md out/evidence/
+          node scripts/package-openclaw-for-docker.mjs --bundle-plugin codex \
+            --output-dir out --output-name openclaw-2026.12.21-si.1.tgz
+          cd out
+          sha256sum openclaw-2026.12.21-si.1.tgz > openclaw-2026.12.21-si.1.tgz.sha256
+
+      - name: Verify clean installed package and native runtime
+        if: ${{ inputs.test_ref == '' }}
+        env:
+          SI_SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          trial_prefix="$RUNNER_TEMP/si-package-check"
+          npm install --global --prefix "$trial_prefix" ./out/openclaw-2026.12.21-si.1.tgz --no-fund --no-audit
+          node .si-harness/si/verify-candidate.mjs "$trial_prefix/lib/node_modules/openclaw" \
+            out/openclaw-2026.12.21-si.1.tgz out/evidence/package-identity.json
+
+      - name: Upload qualification evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: si-evidence-${{ steps.source.outputs.sha }}
+          path: out/evidence/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload candidate package
+        if: ${{ success() && inputs.test_ref == '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openclaw-2026.12.21-si.1-${{ steps.source.outputs.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            out/openclaw-2026.12.21-si.1.tgz
+            out/openclaw-2026.12.21-si.1.tgz.sha256
+            out/evidence/package-identity.json
+          if-no-files-found: error
+          retention-days: 14

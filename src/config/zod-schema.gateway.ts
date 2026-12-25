@@ -6,6 +6,7 @@ import {
   isValidPortalIngressDomain,
   portalIngressConflictsWithOrigin,
 } from "./gateway-portal-ingress.js";
+import { GatewayAppIdentitySchema } from "./zod-schema.gateway-app-identity.js";
 import { GatewayOpenClawIdConfigSchema } from "./zod-schema.gateway-openclaw-id.js";
 import {
   GatewayOperatorRoleDefinitionSchema,
@@ -191,6 +192,7 @@ const GatewayConfigObjectSchema = z
           })
           .optional(),
         root: z.string().optional(),
+        appIdentity: GatewayAppIdentitySchema.optional(),
         environment: z
           .strictObject({
             label: z.string().trim().min(1).max(24),
