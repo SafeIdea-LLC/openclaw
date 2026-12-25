@@ -100,6 +100,23 @@ CLASSIFICATIONS = (
     ("timeout", r"(?i)timed out|timeout|exceeded [0-9]+s"),
     ("container-create-failed", r"(?i)container creation did not return|docker: error"),
 )
+NATIVE_FAILURE_SIGNALS = (
+    "thread/start", "thread/resume", "turn/start", "initialize",
+    "unknown variant", "unknown field", "missing field", "invalid type",
+    "Invalid params", "Invalid request", "Method not found",
+    "experimentalApi", "experimental api", "requires experimental",
+    "approvalPolicy", "sandboxPolicy", "sandbox", "permissions",
+    "model", "reasoning", "service_tier", "serviceTier",
+    "model_provider", "modelProvider", "apiKey", "auth",
+    "dynamicTools", "tool catalog", "hooks", "hook relay",
+    "not supported", "unsupported", "failed to spawn", "failed to start",
+    "connection refused", "connection closed", "transport",
+    "error loading config", "failed to load config", "config.toml",
+    "invalid configuration", "failed to deserialize", "failed to parse",
+    "No such file or directory", "Permission denied", "not found",
+)
+
+
 HELPERS = (
     "gateway-production-shape-probe.mjs", "verify-inputs.mjs", "verify-gateway-native.mjs",
     "run.sh", "prepare-tls.sh",
@@ -125,6 +142,7 @@ def classify(value):
                 frames.append(frame)
     return {
         "present": bool(value), "categories": categories, "codes": codes,
+        "nativeFailureSignals": [signal for signal in NATIVE_FAILURE_SIGNALS if signal.casefold() in sample.casefold()],
         "knownMessages": messages, "timeoutLabels": timeout, "helperFrames": frames[:4],
         "unclassifiedTextWithheld": bool(value) and not (categories or codes or messages or timeout),
         "credentialLikeMaterialWithheld": bool(re.search(

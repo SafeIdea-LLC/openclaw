@@ -1,7 +1,7 @@
 """Synthetic failure projection checks; execute only in qualification CI."""
 import json
 import unittest
-from diagnostics_v2 import failure_progress
+from diagnostics_v2 import classify, failure_progress
 
 
 class FailureProgressTest(unittest.TestCase):
@@ -21,6 +21,13 @@ class FailureProgressTest(unittest.TestCase):
         self.assertIn("model-unavailable", terminal["providerDetail"]["providerErrorMessagePreview"]["categories"])
         self.assertEqual(projected["counts"]["children"], 1)
         self.assertEqual(projected["counts"]["parentYields"], 0)
+
+    def test_native_request_signals_do_not_export_arbitrary_values(self):
+        private = "SYNTHETIC_PRIVATE_SENTINEL_78254"
+        projected = classify("thread/start failed: Invalid request: unknown variant " + private + " approvalPolicy")
+        self.assertEqual(projected["nativeFailureSignals"], ["thread/start", "unknown variant", "Invalid request", "approvalPolicy"])
+        self.assertNotIn(private, json.dumps(projected))
+        self.assertEqual(classify(private)["nativeFailureSignals"], [])
 
     def test_untrusted_types_and_values_stay_bounded(self):
         projected = failure_progress({"phases": [None, {"terminal": {
