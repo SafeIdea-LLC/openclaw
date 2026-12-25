@@ -265,7 +265,6 @@ it.each(["binding", "lineage"] as const)(
 
 it("settles a yielded parent after finalization byte-limit rejection", async () => {
   const params = parentParams("yielded-parent");
-  // Full host tool construction can exceed the lightweight fixture's 5s budget.
   params.timeoutMs = 30_000;
   params.agentId = "main";
   params.runtimePlan = createCodexRuntimePlanFixture();
@@ -300,8 +299,6 @@ it("settles a yielded parent after finalization byte-limit rejection", async () 
   const relayId = extractRelayIdFromThreadRequest(
     harness.requests.find(({ method }) => method === "thread/start")?.params,
   );
-  // The native child inherits this actual relay. Its first hook waits for
-  // the parent's spawn evidence to admit the direct child before yielding.
   const childAdmission = invokeNativeHookRelay({
     provider: "codex",
     relayId,

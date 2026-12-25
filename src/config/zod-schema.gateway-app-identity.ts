@@ -32,11 +32,9 @@ const name = (max: number) =>
     .regex(/^[^\p{Cc}]+$/u);
 const color = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 
-/** Public installation metadata uses the canonical Gateway config owner. */
 export const GatewayAppIdentitySchema = z.strictObject({
   name: name(80).optional(),
   shortName: name(24).optional(),
-  // Header/size admission is synchronous; the image processor validates and re-encodes pixels.
   icon: z
     .string()
     .max(PNG_DATA_PREFIX.length + Math.ceil(MAX_ICON_BYTES / 3) * 4)

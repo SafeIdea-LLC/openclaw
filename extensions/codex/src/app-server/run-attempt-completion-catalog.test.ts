@@ -142,7 +142,6 @@ it("retains the last terminal child's parent catalog through detached delivery w
       }),
     );
     await entered.promise;
-    // Completion custody outlives the execution pin. Catalog reuse must not repin it.
     expect(isCodexAppServerLiveThreadProtected(harness.client, "thread-1")).toBe(false);
     expect(
       codexNativeSubagentMonitorRuntime.hasPendingCatalogCustody(harness.client, "thread-1"),
@@ -173,7 +172,6 @@ it("retains the last terminal child's parent catalog through detached delivery w
     });
     expect(denied).toMatchObject({ success: false });
     expect(tool.execute).not.toHaveBeenCalled();
-    // The lifecycle harness joins all notification handlers, including the held child delivery.
     const parentCompletion = harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
     releaseDelivery.resolve();
     await Promise.all([parentCompletion, continuation, childCompletion]);

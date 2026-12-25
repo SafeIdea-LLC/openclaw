@@ -41,6 +41,9 @@ describe("Control UI document identity", () => {
     ]);
     expect(controlUiDocumentHead().favicons).toEqual(nodes.slice(0, 2));
     expect(nodes[0].getAttribute("type")).toBe("image/png");
+    expect(controlUiDocumentHead().appleTouchIcon?.defaultHref).toBe(
+      new URL("/control/app-icon-180.png?v=identity", document.baseURI).href,
+    );
   });
 
   it("resolves the bundled manifest when app identity is absent", () => {

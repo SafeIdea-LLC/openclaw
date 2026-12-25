@@ -75,8 +75,6 @@ async function writeCodexFixtureConfig(options: {
   );
 }
 
-// Exercises real native dispatch/history and production terminal interruption.
-// The host supplies an eligible yield; child-claim admission is a separate proof.
 it("records native yield output before terminal interruption", async () => {
   const root = await fs.realpath(tempDir);
   const native = await createCodexNativeTestState(root);
@@ -95,8 +93,6 @@ it("records native yield output before terminal interruption", async () => {
         response.writeHead(404).end();
         return;
       }
-      // Hold subsequent inference open; only the production terminal-tool owner
-      // may end the turn, not a synthetic provider final answer.
       if (++requests > 1) {
         return;
       }

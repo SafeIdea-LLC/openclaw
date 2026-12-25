@@ -4,7 +4,6 @@ import {
   type HttpImageRepresentation,
 } from "./http-image-response.js";
 
-// Keep only the current source and its four fixed sizes; no request-controlled cache growth.
 let currentSource: string | undefined;
 let images = new Map<number, Promise<HttpImageRepresentation>>();
 

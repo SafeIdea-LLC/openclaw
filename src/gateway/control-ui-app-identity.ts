@@ -16,7 +16,6 @@ function iconUrl(basePath: string, size: number, icon: string): string {
   return `${basePath}/app-icon-${size}.png?v=${iconRevision(icon)}`;
 }
 
-/** Only explicit app branding replaces the shipped manifest and public assets. */
 export async function serveControlUiAppIdentity(
   req: IncomingMessage,
   res: ServerResponse,
@@ -28,8 +27,6 @@ export async function serveControlUiAppIdentity(
     return false;
   }
   const relative = url.pathname.slice(basePath.length);
-  // Installed browsers retain this endpoint after operators remove branding.
-  // Keep it alive with defaults, while leaving ordinary bundled assets untouched.
   if (!appIdentity && relative !== "/app-manifest.webmanifest") {
     return false;
   }
@@ -40,8 +37,6 @@ export async function serveControlUiAppIdentity(
     relative === "/manifest.webmanifest" ||
     relative === "/__openclaw__/manifest.webmanifest"
   ) {
-    // The old manifest had no id: its resolved start_url is the installed identity.
-    // Keep that same mount root when the display name or artwork changes.
     const startUrl = `${basePath}/`;
     const manifest = {
       id: startUrl,
@@ -96,7 +91,6 @@ export async function serveControlUiAppIdentity(
   return true;
 }
 
-/** Stamp server-owned identity before preload/installation and frontend startup. */
 export function applyControlUiAppIdentity(
   html: string,
   basePath: string,
@@ -111,7 +105,6 @@ export function applyControlUiAppIdentity(
       .replace(/<title>[^<]*<\/title>/i, () => `<title>${escapeHtml(identity.name!)}</title>`)
       .replace(/<html\b/i, () => `<html data-openclaw-app-name="${escapeHtml(identity.name!)}"`);
   }
-  // Never reuse the immutable bundled manifest URL after enabling branding.
   result = result.replace(/<link\b[^>]*>/gi, (tag) =>
     /\brel="manifest"/i.test(tag)
       ? tag.replace(/\bhref="[^"]*"/i, () => `href="${basePath}/app-manifest.webmanifest"`)
