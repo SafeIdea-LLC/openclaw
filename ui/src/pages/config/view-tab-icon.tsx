@@ -4,6 +4,7 @@ import {
   agentTabIconShape,
   type TabIconPreference,
 } from "../../../../packages/gateway-protocol/src/schema/tab-icon.ts";
+import { controlUiDocumentHead } from "../../app/control-ui-document-head.ts";
 import { controlUiFaviconBaseSvg } from "../../app/control-ui-environment-presentation.runtime.ts";
 import { inferControlUiPublicAssetPath } from "../../app/public-assets.ts";
 import { LobsterSvg } from "../../components/lobster-pet-artwork.tsx";
@@ -36,7 +37,11 @@ function FallbackArtwork(props: { fallbackUrl: string }) {
   const branding = themeBrandingProjection;
   return (
     <Show
-      when={branding.read().brandIcon === "claw" || branding.read().brandIcon === "mark"}
+      when={
+        controlUiDocumentHead().appFaviconHref ||
+        branding.read().brandIcon === "claw" ||
+        branding.read().brandIcon === "mark"
+      }
       fallback={
         <span style={{ display: "contents" }}>
           <ThemeBrandIcon branding={branding.read()} aria-hidden="true" />
@@ -107,7 +112,10 @@ function TabIconPick(props: {
 
 export function TabIconRow(props: TabIconViewProps) {
   const defaultSource = createMemo(
-    () => controlUiFaviconBaseSvg() ?? inferControlUiPublicAssetPath("favicon.svg"),
+    () =>
+      controlUiDocumentHead().appFaviconHref ??
+      controlUiFaviconBaseSvg() ??
+      inferControlUiPublicAssetPath("favicon.svg"),
   );
   const lobsterdexEnabled = () => props.lobsterdexEnabled !== false;
   const lobsters = createMemo(() => (lobsterdexEnabled() ? (props.tabIconLobsters ?? []) : []));
@@ -217,7 +225,9 @@ export function TabIconRow(props: TabIconViewProps) {
 function IconPreviews() {
   const previews = controlUiIconPreviewsProjection;
   const homeArtwork = () =>
-    previews().appleTouch ?? inferControlUiPublicAssetPath("apple-touch-icon.png");
+    previews().appleTouch ??
+    controlUiDocumentHead().appleTouchIcon?.defaultHref ??
+    inferControlUiPublicAssetPath("apple-touch-icon.png");
   let tab: HTMLElement | undefined;
   let shake: Animation | undefined;
   const closePreview = () => {
@@ -252,7 +262,11 @@ function IconPreviews() {
               </dt>
               <dd class="settings-tab-icon__browser-tab" ref={(element) => (tab = element)}>
                 <PreviewIcon
-                  src={previews().favicon ?? inferControlUiPublicAssetPath("favicon-32.png")}
+                  src={
+                    previews().favicon ??
+                    controlUiDocumentHead().appFaviconHref ??
+                    inferControlUiPublicAssetPath("favicon-32.png")
+                  }
                   label={t("configView.appearance.tabIcon.faviconPreview")}
                 />
                 <span class="text-ellipsis">OpenClaw</span>

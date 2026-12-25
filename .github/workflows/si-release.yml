@@ -133,6 +133,18 @@ jobs:
           cmp "$controller" "$RUNNER_TEMP/si-candidate-controller.ts"
           trap - EXIT
 
+      - name: Retain native control evidence before later gates
+        if: ${{ always() && inputs.test_ref == '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: si-native-control-${{ steps.source.outputs.sha }}
+          path: |
+            out/evidence/guard-removal-control.*
+            out/evidence/source-sha.txt
+            out/evidence/harness-sha.txt
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Focused continuation checks
         run: |
           pnpm test \
@@ -156,7 +168,7 @@ jobs:
       - name: Prepare Chromium and check browser favicon restoration
         run: |
           node --import ./scripts/tsx.mjs scripts/ensure-playwright-chromium.mts
-          pnpm test ui/src/app/control-ui-favicon.browser.test.ts --maxWorkers=1
+          pnpm test ui/src/app/control-ui-favicon.browser.test.ts ui/src/pages/config/view-tab-icon.browser.test.tsx --maxWorkers=1
 
       - name: Lint carried source with matching owners
         env:
