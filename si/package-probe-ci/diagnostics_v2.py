@@ -92,6 +92,11 @@ CLASSIFICATIONS = (
     ("resource-exhausted", r"(?i)out of memory|heap out of memory|no space left on device"),
     ("syntax-error", r"\bSyntaxError\b|invalid json|not valid JSON"),
     ("assertion-failed", r"\bAssertionError\b|ERR_ASSERTION"),
+    ("model-unavailable", r"(?i)model.*(?:not found|not supported|unavailable|does not exist)|unknown model"),
+    ("provider-stream-failed", r"(?i)stream.*(?:disconnect|closed|failed)|connection closed|websocket.*(?:closed|failed)"),
+    ("native-runtime-failed", r"(?i)app.server.*(?:failed|exited)|codex.*(?:failed|exited)|thread.*not found"),
+    ("tool-unavailable", r"(?i)unknown tool|tool.*(?:not found|unavailable|not allowed)"),
+    ("request-invalid", r"(?i)invalid request|invalid_request|unsupported|missing required"),
     ("timeout", r"(?i)timed out|timeout|exceeded [0-9]+s"),
     ("container-create-failed", r"(?i)container creation did not return|docker: error"),
 )
@@ -184,6 +189,37 @@ def capture(root, relative, want_json=False):
     except (OSError, ValueError):
         receipt["status"] = "unreadable"
         return receipt, None
+
+
+def failure_progress(result):
+    """Project failure context without exporting terminal messages or tool output."""
+    phases = result.get("phases")
+    phases = phases if isinstance(phases, list) else []
+    terminals = []
+    for phase in phases[:32]:
+        terminal = phase.get("terminal") if isinstance(phase, dict) else None
+        if not isinstance(terminal, dict):
+            continue
+        state = terminal.get("state")
+        kind = terminal.get("errorKind")
+        detail = terminal.get("errorDetail")
+        detail = detail if isinstance(detail, dict) else {}
+        terminals.append({
+            "state": state if isinstance(state, str) and state in {"final", "error", "aborted"} else "UNAVAILABLE",
+            "errorKind": kind if isinstance(kind, str) and kind in {"refusal", "timeout", "rate_limit", "context_length", "unknown"} else "UNAVAILABLE",
+            "yielded": terminal.get("yielded") is True,
+            "error": classify(terminal.get("errorMessage")),
+            "providerDetail": {key: classify(detail.get(key)) for key in (
+                "providerErrorCode", "providerErrorType", "providerErrorMessagePreview")},
+        })
+    counts = {}
+    for key in ("children", "observations", "timeline"):
+        value = result.get(key)
+        counts[key] = min(len(value), 100000) if isinstance(value, list) else None
+    for key in ("parentYields", "automaticConsumptions", "secondConsumptions", "thirdConsumptions"):
+        value = result.get(key)
+        counts[key] = value if type(value) is int and 0 <= value <= 100000 else None
+    return {"terminals": terminals, "counts": counts}
 
 
 def summarize(root):
@@ -295,6 +331,7 @@ def summarize(root):
         "probe": {"status": status if isinstance(status, str) and status in statuses else "UNAVAILABLE",
                   "error": classify(result.get("error")), "providerError": classify(result.get("providerError")),
                   "providerSocketError": classify(result.get("providerSocketError"))},
+        "failureProgress": failure_progress(result),
         "pluginInspection": {"status": plugin_status,
                              "error": classify(selected.get("error"))},
         "logDiagnostics": logs, "captureChecksums": receipts,

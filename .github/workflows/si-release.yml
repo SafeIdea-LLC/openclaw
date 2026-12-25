@@ -469,6 +469,7 @@ jobs:
           for file in Path('si/package-probe-ci').glob('*.py'):
               ast.parse(file.read_text(), filename=str(file))
           PYCODE
+          python3 si/package-probe-ci/test_diagnostics.py
       - name: Validate qualification workflow
         run: |
           go run github.com/rhysd/actionlint/cmd/actionlint@011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7 .github/workflows/si-release.yml
