@@ -490,7 +490,7 @@ it("preserves each active presentation when the environment or status is indepen
     expect(dotColor()).toBe("rgb(210, 150, 60)");
     expect(pngIcon.type).toBe("image/png");
   });
-  expect(appleIcon.href).toBe(expectedAppleHref);
+  expect(appleIcon.href).toBe(originalAppleHref);
   applyControlUiPresentation({ environment });
   applyControlUiFaviconStatus("idle");
   expect(svgIcon.href).toBe(environmentHref);
@@ -499,7 +499,7 @@ it("preserves each active presentation when the environment or status is indepen
   applyControlUiPresentation({ environment: null });
   expectOriginals();
   await painted();
-  expect(appleIcon.href).toBe(expectedAppleHref);
+  expect(appleIcon.href).toBe(originalAppleHref);
 });
 
 it.each(["resolve", "reject", "idle"])(
