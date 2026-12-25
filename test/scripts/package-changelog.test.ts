@@ -117,11 +117,14 @@ describe("package-changelog", () => {
     );
   });
 
-  it.each(["2026.5.28-beta.2", "2026.5.28-1", "2026.5.28-si.1"])("prefers exact %s notes", (version) => {
-    const selected = notes(version, "- Package notes with enough release detail.");
-    const source = `# Changelog\n${selected}${notes("2026.5.28", "- Stable.")}`;
-    expect(extractCurrentPackageChangelog(source, version)).toBe(`# Changelog\n\n${selected}`);
-  });
+  it.each(["2026.5.28-beta.2", "2026.5.28-1", "2026.5.28-si.1"])(
+    "prefers exact %s notes",
+    (version) => {
+      const selected = notes(version, "- Package notes with enough release detail.");
+      const source = `# Changelog\n${selected}${notes("2026.5.28", "- Stable.")}`;
+      expect(extractCurrentPackageChangelog(source, version)).toBe(`# Changelog\n\n${selected}`);
+    },
+  );
 
   it.each(["Unreleased", "2026.5.30 (Unreleased)", "2026.5.30 (Release notes)"])(
     "rejects a missing release below %s notes",
