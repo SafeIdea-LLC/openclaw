@@ -53,7 +53,9 @@ export function connectControlUiFaviconArtwork(context: {
     }
     const scope = gatewayPresentationScope(context.gateway);
     const branding = context.theme.branding;
-    const themeSource = branding.artwork?.icons?.[branding.brandIcon]?.url;
+    const themeSource = document.documentElement.hasAttribute("data-openclaw-app-icon")
+      ? undefined
+      : branding.artwork?.icons?.[branding.brandIcon]?.url;
     const preference = context.theme.settings.tabIcon ?? "default";
     const mode = !branding.lobsterdex && preference.startsWith("lobster:") ? "default" : preference;
     const shape = agentTabIconShape(mode);

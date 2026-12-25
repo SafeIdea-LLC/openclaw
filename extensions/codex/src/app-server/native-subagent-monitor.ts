@@ -1278,6 +1278,10 @@ class Monitor {
     });
   }
 
+  hasPendingCatalogCustody(parentThreadId: string): boolean {
+    return !this.disposed && this.completionDelivery.hasPendingCatalogCustody(parentThreadId);
+  }
+
   readNativeSubagents(request: NativeSubagentsReadRequest) {
     return readNativeSubagentObservations(request, {
       states: this.parentStates,

@@ -88,6 +88,24 @@ export class CodexNativeSubagentCompletionDelivery {
     }
   }
 
+  hasPendingCatalogCustody(parentThreadId: string): boolean {
+    const state = this.dependencies.parents.get(parentThreadId);
+    if (!state) {
+      return false;
+    }
+    for (const child of this.dependencies.children.values()) {
+      if (
+        child.parentThreadId === parentThreadId &&
+        child.pendingCompletion &&
+        this.isCurrent(state, child) &&
+        this.hasHistoryOwner(state, child)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   deliverDetached(state: ParentState): void {
     for (const child of this.dependencies.children.values()) {
       if (child.parentThreadId === state.parentThreadId && child.pendingCompletion) {

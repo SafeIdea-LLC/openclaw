@@ -20,6 +20,7 @@ export function initializeControlUiDocumentHead(): void {
       themeColors.push(meta);
     }
   }
+  const preserveIdentity = document.documentElement.hasAttribute("data-openclaw-app-identity");
   const favicons: HTMLLinkElement[] = [];
   let appleTouchIcon: ControlUiDocumentHead["appleTouchIcon"];
   for (const [id, asset] of [
@@ -30,8 +31,10 @@ export function initializeControlUiDocumentHead(): void {
   ] as const) {
     const link = document.getElementById(id);
     if (link instanceof HTMLLinkElement) {
-      const href = inferControlUiPublicAssetPath(asset);
-      link.href = href;
+      const href = preserveIdentity ? link.href : inferControlUiPublicAssetPath(asset);
+      if (!preserveIdentity) {
+        link.href = href;
+      }
       if (link.rel === "icon") {
         favicons.push(link);
       } else if (asset === "apple-touch-icon.png") {

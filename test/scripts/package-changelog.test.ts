@@ -74,26 +74,30 @@ describe("package-changelog", () => {
     }
   });
 
-  it("packages only a split release, pins its record, and restores the index after source edits", async () => {
-    const index = "# Changelog\n\n- [2026.5.28](CHANGELOG/2026.5.28.md)\n";
-    const section = `## 2026.5.28\n\n- Complete editorial notes and credit. Thanks @contributor.\n\n${largeRecord}\n`;
-    const { root, write, read } = makeChangelog(index);
-    write("CHANGELOG/2026.5.28.md", section);
-    write("CHANGELOG/records/2026.5.28.md", `## 2026.5.28\n\n${largeRecord}\n`);
-    write("CHANGELOG/2026.5.27.md", "## 2026.5.27\n\n- Old history.\n");
+  it.each(["2026.5.28-beta.1", "2026.5.28-si.1"])(
+    "packages split %s notes, pins its record, and restores the index after source edits",
+    async (version) => {
+      const index = "# Changelog\n\n- [2026.5.28](CHANGELOG/2026.5.28.md)\n";
+      const section = `## 2026.5.28\n\n- Complete editorial notes and credit. Thanks @contributor.\n\n${largeRecord}\n`;
+      const { root, write, read } = makeChangelog(index, version);
+      const notesVersion = version.endsWith("-si.1") ? version : "2026.5.28";
+      write(`CHANGELOG/${notesVersion}.md`, section.replace("## 2026.5.28", `## ${notesVersion}`));
+      write(`CHANGELOG/records/${notesVersion}.md`, `## ${notesVersion}\n\n${largeRecord}\n`);
+      write("CHANGELOG/2026.5.27.md", "## 2026.5.27\n\n- Old history.\n");
 
-    await expect(preparePackageChangelog(root)).resolves.toBe(true);
-    const packaged = read();
-    expect(packaged).toContain("Complete editorial notes and credit.");
-    expect(packaged).toContain("/blob/v2026.5.28-beta.1/CHANGELOG/records/2026.5.28.md");
-    expect(packaged).not.toContain("Old history");
-    expect(Buffer.byteLength(packaged)).toBeLessThanOrEqual(500 * 1024);
+      await expect(preparePackageChangelog(root)).resolves.toBe(true);
+      const packaged = read();
+      expect(packaged).toContain("Complete editorial notes and credit.");
+      expect(packaged).toContain(`/blob/v${version}/CHANGELOG/records/${notesVersion}.md`);
+      expect(packaged).not.toContain("Old history");
+      expect(Buffer.byteLength(packaged)).toBeLessThanOrEqual(500 * 1024);
 
-    write("CHANGELOG/2026.5.28.md", `${section}\n- Later source edit.\n`);
-    await expect(restorePackageChangelog(root)).resolves.toBe(true);
-    expect(read()).toBe(index);
-    expect(read("CHANGELOG/2026.5.28.md")).toContain("Later source edit");
-  });
+      write(`CHANGELOG/${notesVersion}.md`, `${section}\n- Later source edit.\n`);
+      await expect(restorePackageChangelog(root)).resolves.toBe(true);
+      expect(read()).toBe(index);
+      expect(read(`CHANGELOG/${notesVersion}.md`)).toContain("Later source edit");
+    },
+  );
 
   it("keeps split prerelease fallback and rejects unsafe exact notes", () => {
     const { root, write } = makeChangelog("# Changelog\n");
@@ -113,7 +117,7 @@ describe("package-changelog", () => {
     );
   });
 
-  it.each(["2026.5.28-beta.2", "2026.5.28-1"])("prefers exact %s notes", (version) => {
+  it.each(["2026.5.28-beta.2", "2026.5.28-1", "2026.5.28-si.1"])("prefers exact %s notes", (version) => {
     const selected = notes(version, "- Package notes with enough release detail.");
     const source = `# Changelog\n${selected}${notes("2026.5.28", "- Stable.")}`;
     expect(extractCurrentPackageChangelog(source, version)).toBe(`# Changelog\n\n${selected}`);
@@ -129,12 +133,15 @@ describe("package-changelog", () => {
     },
   );
 
-  it("rejects unsafe exact notes instead of falling back to drafts", () => {
-    const source = `# Changelog\n${notes("2026.5.30 (Unreleased)", "- Pending development package notes with enough release detail.")}${notes("2026.5.29", "- Tiny.")}${current}`;
-    expect(() =>
-      extractCurrentPackageChangelog(source, "2026.5.29", { allowUnreleased: true }),
-    ).toThrow("Packaged changelog section for 2026.5.29 is only 7 body bytes");
-  });
+  it.each(["2026.5.29", "2026.5.29-si.1"])(
+    "rejects unsafe exact %s notes instead of falling back to drafts",
+    (version) => {
+      const source = `# Changelog\n${notes("2026.5.30 (Unreleased)", "- Pending development package notes with enough release detail.")}${notes(version, "- Tiny.")}${current}`;
+      expect(() =>
+        extractCurrentPackageChangelog(source, version, { allowUnreleased: true }),
+      ).toThrow(`Packaged changelog section for ${version} is only 7 body bytes`);
+    },
+  );
 
   it("excludes the generated record link from the editorial minimum", () => {
     const source = `# Changelog\n\n## 2026.5.28\n\n### Fixes\n\n${largeRecord}\n`;
