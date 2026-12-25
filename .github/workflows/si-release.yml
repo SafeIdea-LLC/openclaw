@@ -111,6 +111,28 @@ jobs:
         run: |
           pnpm test src/config/gateway-app-identity.test.ts src/gateway/control-ui-app-identity.http.test.ts ui/src/app/control-ui-document-head.test.ts ui/src/app/control-ui-favicon-artwork.test.ts --maxWorkers=1
 
+      - name: Native yield-output regression
+        run: pnpm test extensions/codex/src/app-server/run-attempt.yield-output.native.test.ts --maxWorkers=1
+
+      - name: Capture stable guard-removal control
+        if: ${{ inputs.test_ref == '' }}
+        run: |
+          controller=extensions/codex/src/app-server/run-attempt-lifecycle-controller.ts
+          cp "$controller" "$RUNNER_TEMP/si-candidate-controller.ts"
+          restore_controller() { cp "$RUNNER_TEMP/si-candidate-controller.ts" "$controller"; }
+          trap restore_controller EXIT
+          git fetch --no-tags --depth=1 https://github.com/openclaw/openclaw.git 23b5b23cd946fc0ee2bdef0a5aed6b47a86b4ddd
+          git show "23b5b23cd946fc0ee2bdef0a5aed6b47a86b4ddd:$controller" > "$controller"
+          set +e
+          pnpm test extensions/codex/src/app-server/run-attempt.yield-output.native.test.ts --maxWorkers=1 > out/evidence/guard-removal-control.log 2>&1
+          control_exit=$?
+          set -e
+          printf '%s\n' "$control_exit" > out/evidence/guard-removal-control.exit
+          printf '%s\n' 'Isolated controller replacement only; not full stock comparison. Manual failure-attribution review required. Nonzero alone is not evidence of the expected regression.' > out/evidence/guard-removal-control-scope.txt
+          restore_controller
+          cmp "$controller" "$RUNNER_TEMP/si-candidate-controller.ts"
+          trap - EXIT
+
       - name: Focused continuation checks
         run: |
           pnpm test \
@@ -136,27 +158,46 @@ jobs:
           node --import ./scripts/tsx.mjs scripts/ensure-playwright-chromium.mts
           pnpm test ui/src/app/control-ui-favicon.browser.test.ts --maxWorkers=1
 
-      - name: Native yield-output regression
-        run: pnpm test extensions/codex/src/app-server/run-attempt.yield-output.native.test.ts --maxWorkers=1
-
-      - name: Capture stable guard-removal control
-        if: ${{ inputs.test_ref == '' }}
+      - name: Lint carried source with matching owners
+        env:
+          SI_BASE_SHA: ${{ inputs.test_ref != '' && '25c2f519d05012ff7c7f003eef19b16520abd4d9' || '23b5b23cd946fc0ee2bdef0a5aed6b47a86b4ddd' }}
+          OPENCLAW_LOCAL_CHECK: "0"
         run: |
-          controller=extensions/codex/src/app-server/run-attempt-lifecycle-controller.ts
-          cp "$controller" "$RUNNER_TEMP/si-candidate-controller.ts"
-          restore_controller() { cp "$RUNNER_TEMP/si-candidate-controller.ts" "$controller"; }
-          trap restore_controller EXIT
-          git fetch --no-tags --depth=1 https://github.com/openclaw/openclaw.git 23b5b23cd946fc0ee2bdef0a5aed6b47a86b4ddd
-          git show "23b5b23cd946fc0ee2bdef0a5aed6b47a86b4ddd:$controller" > "$controller"
-          set +e
-          pnpm test extensions/codex/src/app-server/run-attempt.yield-output.native.test.ts --maxWorkers=1 > out/evidence/guard-removal-control.log 2>&1
-          control_exit=$?
-          set -e
-          printf '%s\n' "$control_exit" > out/evidence/guard-removal-control.exit
-          printf '%s\n' 'Isolated controller replacement only; not full stock comparison. Manual failure-attribution review required. Nonzero alone is not evidence of the expected regression.' > out/evidence/guard-removal-control-scope.txt
-          restore_controller
-          cmp "$controller" "$RUNNER_TEMP/si-candidate-controller.ts"
-          trap - EXIT
+          set -euo pipefail
+          core=(); extensions=(); scripts=(); script_tests=(); resource_tests=(); fork_scripts=()
+          while IFS= read -r -d '' file; do
+            case "$file" in
+              *.ts|*.tsx|*.mts|*.cts|*.js|*.jsx|*.mjs|*.cjs) ;;
+              *) continue ;;
+            esac
+            case "$file" in
+              src/*|ui/*|packages/*) core+=("$file") ;;
+              extensions/*) extensions+=("$file") ;;
+              scripts/*) scripts+=("$file") ;;
+              test/scripts/package-changelog.test.ts) script_tests+=("$file") ;;
+              test/vitest/*.mjs) resource_tests+=("$file") ;;
+              si/*.mjs|si/*/*.mjs) fork_scripts+=("$file") ;;
+              *) echo "Unclassified carried lint source: $file" >&2; exit 1 ;;
+            esac
+          done < <(git diff --name-only -z --diff-filter=ACMR "$SI_BASE_SHA" HEAD)
+          if (( ${#core[@]} )); then
+            node scripts/run-oxlint.mjs --tsconfig config/tsconfig/oxlint.core.json "${core[@]}"
+          fi
+          if (( ${#extensions[@]} )); then
+            node scripts/run-oxlint.mjs --tsconfig extensions/tsconfig.json "${extensions[@]}"
+          fi
+          if (( ${#scripts[@]} )); then
+            node scripts/run-oxlint.mjs --tsconfig config/tsconfig/oxlint.scripts.json "${scripts[@]}"
+          fi
+          if (( ${#script_tests[@]} )); then
+            node scripts/run-oxlint.mjs --tsconfig test/tsconfig/tsconfig.test.root.scripts.json "${script_tests[@]}"
+          fi
+          if (( ${#resource_tests[@]} )); then
+            node scripts/run-oxlint.mjs --openclaw-focused-config --config config/oxlint/resource-safety.json "${resource_tests[@]}"
+          fi
+          if (( ${#fork_scripts[@]} )); then
+            node scripts/run-oxlint.mjs "${fork_scripts[@]}"
+          fi
 
       - name: Production types
         run: |

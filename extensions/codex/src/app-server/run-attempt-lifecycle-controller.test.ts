@@ -112,6 +112,13 @@ describe("nested yield settlement", () => {
         harness.controller.scheduleTerminalDynamicToolReleaseCheck();
         await yieldImmediate();
       }
+      expect(harness.resolveCompletion).not.toHaveBeenCalled();
+      await harness.notifyRawItem({
+        type: "custom_tool_call_output",
+        call_id: "cell",
+        output: "Script completed\nWall time 0.1 seconds\nOutput:\nYield results recorded.",
+      });
+      await yieldImmediate();
       expect(harness.resolveCompletion).toHaveBeenCalledOnce();
       const result = projector.buildResult(telemetry, { yieldDetected: true });
       expect(result.terminal).toMatchObject({ kind: "ok" });
@@ -121,8 +128,8 @@ describe("nested yield settlement", () => {
         ...results.map((call) => ({ toolCallId: call.callId, isError: call !== calls[accepted] })),
         {
           toolCallId: "cell",
-          details: { status: "interrupted", reason: "sessions_yield" },
-          __openclaw: { toolOutput: { outcome: "unknown" } },
+          isError: false,
+          content: [{ type: "text", text: expect.stringContaining("Yield results recorded.") }],
         },
       ]);
     },
@@ -360,7 +367,7 @@ describe("Codex terminal dynamic-tool release", () => {
       for (const name of [first, first === "yield" ? "read" : "yield"] as const) {
         const result = results[name];
         harness.pendingOpenClawDynamicToolCompletionIds.delete(result.call.callId);
-        harness.controller.recordDynamicToolResult(result);
+        harness.recordCommittedToolResult(result);
         harness.controller.scheduleTerminalDynamicToolReleaseCheck();
         await yieldImmediate();
         expect(harness.state.completed).toBe(name !== first);
