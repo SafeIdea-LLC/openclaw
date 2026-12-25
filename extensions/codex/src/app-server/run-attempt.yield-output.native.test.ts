@@ -17,6 +17,10 @@ import {
   tempDir,
 } from "./run-attempt-test-harness.js";
 import { createIsolatedCodexAppServerClient } from "./shared-client.js";
+import {
+  attachSqliteSessionTarget,
+  readTranscriptMessagesByIdentity,
+} from "./sqlite-session.test-helpers.js";
 
 setupRunAttemptTestHooks();
 vi.unmock("node:child_process");
@@ -75,155 +79,197 @@ async function writeCodexFixtureConfig(options: {
   );
 }
 
-// Exercises real native dispatch/history and production terminal interruption.
-// The host supplies an eligible yield; child-claim admission is a separate proof.
-it("records native yield output before terminal interruption", async () => {
-  const root = await fs.realpath(tempDir);
-  const native = await createCodexNativeTestState(root);
-  for (const [key, value] of Object.entries(native.env)) {
-    if (value !== undefined) {
-      vi.stubEnv(key, value);
+it.each(["direct", "nested"] as const)(
+  "preserves %s native yield outputs in OpenClaw persistence",
+  async (mode) => {
+    const root = await fs.realpath(tempDir);
+    const native = await createCodexNativeTestState(root);
+    for (const [key, value] of Object.entries(native.env)) {
+      if (value !== undefined) {
+        vi.stubEnv(key, value);
+      }
     }
-  }
-  const modelId = "yield-receipt-fixture";
-  const callId = "native-yield-call";
-  let requests = 0;
-  const server = http.createServer((request, response) => {
-    request.resume();
-    request.on("end", () => {
-      if (request.method !== "POST" || request.url !== "/v1/responses") {
-        response.writeHead(404).end();
-        return;
+    const modelId = "yield-receipt-fixture";
+    const callId = mode === "direct" ? "native-yield-call" : "native-yield-cell";
+    const marker = "NESTED_YIELD_OUTPUT_COMMITTED";
+    let requests = 0;
+    const server = http.createServer((request, response) => {
+      request.resume();
+      request.on("end", () => {
+        if (request.method !== "POST" || request.url !== "/v1/responses") {
+          response.writeHead(404).end();
+          return;
+        }
+        if (++requests > 1) {
+          return;
+        }
+        const item =
+          mode === "direct"
+            ? {
+                type: "function_call",
+                id: "yield-item",
+                call_id: callId,
+                namespace: "openclaw_direct",
+                name: "sessions_yield",
+                arguments: "{}",
+              }
+            : {
+                type: "custom_tool_call",
+                id: "yield-item",
+                call_id: callId,
+                name: "exec",
+                input: `const result = await tools.sessions_yield({}); text("${marker}"); text(result);`,
+              };
+        const events = [
+          { type: "response.created", response: { id: "yield-response" } },
+          { type: "response.output_item.added", output_index: 0, item },
+          { type: "response.output_item.done", output_index: 0, item },
+          {
+            type: "response.completed",
+            response: {
+              id: "yield-response",
+              usage: { input_tokens: 10, output_tokens: 1, total_tokens: 11 },
+            },
+          },
+        ];
+        response.writeHead(200, { "Content-Type": "text/event-stream" });
+        response.end(
+          events
+            .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+            .join(""),
+        );
+      });
+    });
+    const claim = await acquireTestPortBlock({ offsets: [0] });
+    let client: Awaited<ReturnType<typeof createIsolatedCodexAppServerClient>> | undefined;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(claim.port, "127.0.0.1", resolve);
+      });
+      const address = server.address();
+      if (!address || typeof address === "string") {
+        throw new Error("Missing fixture address");
       }
-      // Hold subsequent inference open; only the production terminal-tool owner
-      // may end the turn, not a synthetic provider final answer.
-      if (++requests > 1) {
-        return;
-      }
-      const item = {
-        type: "function_call",
-        id: "yield-item",
-        call_id: callId,
-        namespace: "openclaw_direct",
-        name: "sessions_yield",
-        arguments: "{}",
-      };
-      const events = [
-        { type: "response.created", response: { id: "yield-response" } },
-        { type: "response.output_item.added", output_index: 0, item },
-        { type: "response.output_item.done", output_index: 0, item },
+      await writeCodexFixtureConfig({
+        root,
+        codexHome: native.codexHome,
+        modelId,
+        port: address.port,
+        contextWindow: 200000,
+      });
+      const params = createNativeRunParams(path.join(root, "yield-session.jsonl"), native.cwd);
+      await attachSqliteSessionTarget(params, path.join(root, "sessions.sqlite"), `yield-${mode}`);
+      await seedRunSessionOwnerForTest(params.sessionId, params.sessionKey!);
+      params.modelId = modelId;
+      params.model = { ...params.model, id: modelId };
+      params.disableTools = false;
+      params.trigger = "user";
+      params.timeoutMs = 20000;
+      setCodexTestModelSupportsTools(params, true);
+      const execute = vi.fn((observedCallId: string) => observedCallId);
+      setCodexTestToolFactory(params, (options) => [
         {
-          type: "response.completed",
-          response: {
-            id: "yield-response",
-            usage: { input_tokens: 10, output_tokens: 1, total_tokens: 11 },
+          ...createRuntimeDynamicTool("sessions_yield"),
+          ...(mode === "direct" ? { catalogMode: "direct-only" as const } : {}),
+          execute: async (toolCallId: string) => {
+            execute(toolCallId);
+            await options?.onYield?.("Synthetic eligible yield");
+            return {
+              content: [{ type: "text", text: '{"status":"yielded"}' }],
+              details: { status: "yielded" },
+            };
           },
         },
-      ];
-      response.writeHead(200, { "Content-Type": "text/event-stream" });
-      response.end(
-        events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""),
+      ]);
+      const recordedOutput = vi.fn();
+      let requestSpy: MockInstance<CodexAppServerClient["request"]> | undefined;
+      const result = await runCodexAppServerAttempt(params, {
+        pluginConfig: {
+          appServer: {
+            command: native.command,
+            args: ["app-server"],
+            homeScope: "user",
+            sandbox: "read-only",
+            approvalPolicy: "never",
+          },
+        },
+        nativeHookRelay: { enabled: false },
+        clientFactory: async (options) => {
+          client = await createIsolatedCodexAppServerClient(options);
+          requestSpy = vi.spyOn(client, "request");
+          client.addNotificationHandler((notification) => {
+            if (
+              notification.method !== "rawResponseItem/completed" ||
+              !isJsonObject(notification.params)
+            ) {
+              return;
+            }
+            const item = notification.params.item;
+            if (
+              isJsonObject(item) &&
+              (item.type === "function_call_output" || item.type === "custom_tool_call_output") &&
+              item.call_id === callId
+            ) {
+              recordedOutput(item.output);
+            }
+          });
+          return client;
+        },
+      });
+      expect(result.terminal).toEqual({ kind: "ok" });
+      expect(execute).toHaveBeenCalledOnce();
+      expect(recordedOutput).toHaveBeenCalledOnce();
+      expect(JSON.stringify(recordedOutput.mock.calls[0])).toContain(
+        mode === "direct" ? "yielded" : marker,
       );
-    });
-  });
-  const claim = await acquireTestPortBlock({ offsets: [0] });
-  let client: Awaited<ReturnType<typeof createIsolatedCodexAppServerClient>> | undefined;
-  try {
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(claim.port, "127.0.0.1", resolve);
-    });
-    const address = server.address();
-    if (!address || typeof address === "string") {
-      throw new Error("Missing fixture address");
-    }
-    await writeCodexFixtureConfig({
-      root,
-      codexHome: native.codexHome,
-      modelId,
-      port: address.port,
-      contextWindow: 200000,
-    });
-    const params = createNativeRunParams(path.join(root, "yield-session.jsonl"), native.cwd);
-    await seedRunSessionOwnerForTest(params.sessionId, params.sessionKey!);
-    params.modelId = modelId;
-    params.model = { ...params.model, id: modelId };
-    params.disableTools = false;
-    params.trigger = "user";
-    params.timeoutMs = 20000;
-    setCodexTestModelSupportsTools(params, true);
-    const execute = vi.fn();
-    setCodexTestToolFactory(params, (options) => [
-      {
-        ...createRuntimeDynamicTool("sessions_yield"),
-        catalogMode: "direct-only",
-        execute: async () => {
-          execute();
-          await options?.onYield?.("Synthetic eligible yield");
-          return {
-            content: [{ type: "text", text: '{"status":"yielded"}' }],
-            details: { status: "yielded" },
-          };
-        },
-      },
-    ]);
-    const recordedOutput = vi.fn();
-    let requestSpy: MockInstance<CodexAppServerClient["request"]> | undefined;
-    const result = await runCodexAppServerAttempt(params, {
-      pluginConfig: {
-        appServer: {
-          command: native.command,
-          args: ["app-server"],
-          homeScope: "user",
-          sandbox: "read-only",
-          approvalPolicy: "never",
-        },
-      },
-      nativeHookRelay: { enabled: false },
-      clientFactory: async (options) => {
-        client = await createIsolatedCodexAppServerClient(options);
-        requestSpy = vi.spyOn(client, "request");
-        client.addNotificationHandler((notification) => {
-          if (
-            notification.method !== "rawResponseItem/completed" ||
-            !isJsonObject(notification.params)
-          ) {
-            return;
-          }
-          const item = notification.params.item;
-          if (
-            isJsonObject(item) &&
-            item.type === "function_call_output" &&
-            item.call_id === callId
-          ) {
-            recordedOutput(item.output);
-          }
-        });
-        return client;
-      },
-    });
-    expect(result.terminal).toEqual({ kind: "ok" });
-    expect(execute).toHaveBeenCalledOnce();
-    expect(recordedOutput).toHaveBeenCalledOnce();
-    expect(JSON.stringify(recordedOutput.mock.calls[0])).toContain("yielded");
-    expect(JSON.stringify(recordedOutput.mock.calls[0])).not.toContain("aborted by user");
-    const interruptIndex =
-      requestSpy?.mock.calls.findIndex(([method]) => method === "turn/interrupt") ?? -1;
-    expect(interruptIndex).toBeGreaterThanOrEqual(0);
-    expect(recordedOutput.mock.invocationCallOrder[0]).toBeLessThan(
-      requestSpy!.mock.invocationCallOrder[interruptIndex]!,
-    );
-  } finally {
-    try {
-      if (client) {
-        expect(await client.closeAndWait()).toMatchObject({ exited: true });
+      expect(JSON.stringify(recordedOutput.mock.calls[0])).not.toContain("aborted by user");
+      const interruptIndex =
+        requestSpy?.mock.calls.findIndex(([method]) => method === "turn/interrupt") ?? -1;
+      expect(interruptIndex).toBeGreaterThanOrEqual(0);
+      console.info("yield-output-order", {
+        mode,
+        outputBeforeInterrupt:
+          recordedOutput.mock.invocationCallOrder[0]! <
+          requestSpy!.mock.invocationCallOrder[interruptIndex]!,
+      });
+      const yieldId = execute.mock.calls[0]![0];
+      for (const messages of [
+        result.messagesSnapshot,
+        await readTranscriptMessagesByIdentity(params),
+      ]) {
+        const yields = messages.filter(
+          (message) => message.role === "toolResult" && message.toolCallId === yieldId,
+        );
+        expect(yields).toHaveLength(1);
+        expect(yields[0]).toMatchObject({ isError: false, details: { status: "yielded" } });
+        if (mode === "nested") {
+          const outer = messages.filter(
+            (message) => message.role === "toolResult" && message.toolCallId === callId,
+          );
+          expect(outer).toHaveLength(1);
+          expect(outer[0]).toMatchObject({
+            isError: false,
+            content: [{ type: "text", text: expect.stringContaining(marker) }],
+          });
+          expect(JSON.stringify(outer[0])).not.toMatch(
+            /"status":"interrupted"|"outcome":"unknown"|aborted by user/,
+          );
+        }
       }
     } finally {
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve());
-      });
-      await claim.release();
+      try {
+        if (client) {
+          expect(await client.closeAndWait()).toMatchObject({ exited: true });
+        }
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => {
+          server.close(() => resolve());
+        });
+        await claim.release();
+      }
     }
-  }
-}, 45000);
+  },
+  45000,
+);

@@ -1,4 +1,3 @@
-// Packed PR head -> source-built schema successor, through the normal update CLI.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -8,7 +7,13 @@ import path from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { readDatabase } from "./observations.mjs";
-import { mapRegistryHosts, prepareRegistryTls, startRegistryTlsRelay } from "./registry-tls.mjs";
+import { runReaderCommand } from "./reader-fixture.mjs";
+import {
+  mapRegistryHosts,
+  prepareRegistryTls,
+  releaseAiRegistryArgs,
+  startRegistryTlsRelay,
+} from "./registry-tls.mjs";
 import { startNodeFixture } from "./release-process.mjs";
 
 assert(
@@ -19,13 +24,17 @@ const sourceTarball = process.env.OPENCLAW_CURRENT_PACKAGE_TGZ;
 assert(sourceTarball, "missing packed current checkout");
 const artifacts = process.env.OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT;
 assert(artifacts, "missing artifact directory");
+const crash = process.env.OPENCLAW_UPGRADE_SURVIVOR_RELEASE_CASE === "crash";
 const fixtureRoot = "/tmp/openclaw-release-fixtures";
 const fixture = JSON.parse(fs.readFileSync(path.join(fixtureRoot, "fixture.json"), "utf8"));
 fixture.next.tarball = path.join(fixtureRoot, "next.tgz");
-const expected = fixture.next;
+const expected = crash ? fixture.previous : fixture.next;
 fs.mkdirSync(artifacts, { recursive: true });
 // openclaw-temp-dir: allow standalone Docker lane owns its runtime until container removal.
-const root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-release-survivor-"));
+
+const root = fs.mkdtempSync(
+  path.join(process.geteuid?.() === 0 ? "/opt" : os.tmpdir(), "openclaw-release-survivor-"),
+);
 const state = path.join(root, "home", ".openclaw");
 const prefix = path.join(root, "prefix");
 fs.mkdirSync(state, { recursive: true });
@@ -87,6 +96,35 @@ const ready = async () => {
   }
 };
 const database = path.join(state, "state", "openclaw.sqlite");
+const agentPath = path.join(state, "agents", "main", "agent", "openclaw-agent.sqlite");
+const agentSession = "agent:main:release-survivor";
+const agentIdentity = () => {
+  const { dev, ino } = fs.statSync(agentPath);
+  return { dev, ino };
+};
+const agentSchema = () =>
+  readDatabase(agentPath, (db) =>
+    db
+      .prepare("SELECT schema_version, min_reader FROM schema_meta WHERE meta_key = 'primary'")
+      .get(),
+  );
+const agentRows = (sessionId) =>
+  readDatabase(agentPath, (db) =>
+    db.prepare("SELECT * FROM transcript_events WHERE session_id = ? ORDER BY seq").all(sessionId),
+  );
+const gatewayCall = (codeRoot, method, params) =>
+  runReaderCommand({ env }, codeRoot, [
+    "gateway",
+    "call",
+    method,
+    "--url",
+    `ws://127.0.0.1:${port}`,
+    "--token",
+    seedConfig(port).gateway.auth.token,
+    "--json",
+    "--params",
+    JSON.stringify(params),
+  ]);
 const readRun = () =>
   readDatabase(database, (db) =>
     db.prepare("SELECT * FROM update_runs ORDER BY created_at_ms DESC LIMIT 1").get(),
@@ -105,7 +143,7 @@ async function reportBackwardRead(previous, previousBuild) {
   const probeHome = path.join(root, "backward-read");
   const probeState = path.join(probeHome, ".openclaw");
   const snapshot = path.join(probeState, "state", "openclaw.sqlite");
-  const probePort = 28789; // Keep Gateway-derived sidecar ports away from the live 18789 range.
+  const probePort = 28789;
   const args = [path.join(previous, "openclaw.mjs"), "gateway", "run", "--port", String(probePort)];
   const receipt = {
     scope: "shared-state-database-only",
@@ -140,12 +178,10 @@ async function reportBackwardRead(previous, previousBuild) {
         .join(path.delimiter),
       OPENCLAW_STATE_DIR: probeState,
       OPENCLAW_CONFIG_PATH: path.join(probeState, "openclaw.json"),
-      // This is also how the real release launcher starts T during rollback.
       OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1",
     };
     fs.writeFileSync(probeEnv.OPENCLAW_CONFIG_PATH, JSON.stringify(seedConfig(probePort)));
     const source = new DatabaseSync(database, { readOnly: true });
-    // Match sqlite-backup.ts: native completion needs a callback checkpoint on Node 24.
     const checkpoint = setInterval(() => {}, 100);
     try {
       receipt.snapshot.pages = await backup(source, snapshot);
@@ -174,9 +210,7 @@ async function reportBackwardRead(previous, previousBuild) {
             signal: AbortSignal.timeout(1000),
           })
         ).ok;
-      } catch {
-        // Readiness remains an observation, not a lane assertion.
-      }
+      } catch {}
       if (receipt.ready) {
         identity = startNodeFixture(
           [
@@ -226,7 +260,6 @@ async function reportBackwardRead(previous, previousBuild) {
         root: previous,
       };
     }
-    // These are the two existing product messages, not a general error classifier.
     const schemaRefusal =
       output.includes(
         `${snapshot} uses newer schema version ${fixture.next.schema}; this build supports ${fixture.previous.schema}.`,
@@ -303,6 +336,10 @@ try {
       "openclaw",
       fixture.next.version,
       fixture.next.tarball,
+      ...releaseAiRegistryArgs(
+        process.env.OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR,
+        fixture.previous.version,
+      ),
     ],
     "registry.log",
     {
@@ -356,9 +393,47 @@ try {
   const before = sentinels();
   save("rows-before.json", before);
   assert.equal(before.length, 2, "fixture seed is empty");
+  if (crash) {
+    fs.writeFileSync(path.join(path.dirname(database), "crash-after-migration.json"), "{}");
+  }
   const gateway = start("openclaw", ["gateway", "run"], "gateway.log", { detached: true });
   await waitFor(ready, "T did not become ready");
   assert.equal(gateway.exitCode, null, "T exited before the API update");
+  let agentBefore;
+  if (crash) {
+    const codeRoot = path.join(prefix, "lib", "node_modules", "openclaw");
+    const created = await gatewayCall(codeRoot, "sessions.create", {
+      agentId: "main",
+      key: agentSession,
+    });
+    assert(
+      created.ok && created.sessionId && created.key === agentSession,
+      "Agent seed session was not created",
+    );
+    const seeded = await gatewayCall(codeRoot, "chat.inject", {
+      sessionKey: agentSession,
+      message: "Original agent row",
+    });
+    assert(seeded.ok && seeded.messageId, "Agent seed write did not succeed");
+    const rows = agentRows(created.sessionId);
+    assert(
+      rows.some(({ event_json }) => event_json.includes("Original agent row")),
+      "Seed did not reach the live agent file",
+    );
+    const schema = agentSchema();
+    assert.equal(schema.schema_version, fixture.previous.agentSchema);
+    assert(
+      Number.isInteger(schema.min_reader) && schema.min_reader > 0,
+      "Seed needs a recorded reader floor",
+    );
+    assert.equal(
+      readDatabase(agentPath, (db) =>
+        db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'fixture_agent_addition'").get(),
+      ),
+      undefined,
+    );
+    agentBefore = { sessionId: created.sessionId, rows, schema, ...agentIdentity() };
+  }
   assert(
     !fs
       .readFileSync(`/proc/${gateway.pid}/environ`, "utf8")
@@ -367,7 +442,7 @@ try {
     "Gateway target override present",
   );
   const startedAt = Date.now();
-  await command("openclaw", ["update", "--yes", "--json"], "update-cli.json");
+  await command("openclaw", ["update", "--yes", "--json"], "update-cli.json", crash ? 1 : 0);
   const row = await waitFor(
     () => {
       const current = readRun();
@@ -378,7 +453,7 @@ try {
   );
   save("update-row.json", row);
   assert.equal(row.trigger, "api");
-  assert.equal(row.status, "succeeded", row.reason ?? "release update failed");
+  assert.equal(row.status, crash ? "failed" : "succeeded", row.reason ?? "release update failed");
   assert.equal(JSON.parse(row.before_json).version, fixture.previous.version);
   assert.equal(JSON.parse(row.target_json).version, fixture.next.version);
   const verification = JSON.parse(row.verification_json);
@@ -399,8 +474,10 @@ try {
   );
   const after = sentinels();
   assert.equal(after.length, before.length, "row counts changed");
-  for (const entry of before) {
-    entry.store_json = '{"migrated":true}';
+  if (!crash) {
+    for (const entry of before) {
+      entry.store_json = '{"migrated":true}';
+    }
   }
   assert.deepEqual(after, before);
   save("rows-after.json", after);
@@ -410,11 +487,61 @@ try {
         db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'fixture_update_migration'").get(),
       ),
     ),
-    true,
+    !crash,
   );
+  if (agentBefore) {
+    const evidence = JSON.parse(
+      fs.readFileSync(path.join(path.dirname(database), "crash-after-migration.json"), "utf8"),
+    );
+    assert.equal(
+      evidence.schema.user_version,
+      fixture.next.schema,
+      "candidate did not crash after migration",
+    );
+    assert.equal(evidence.rows[0].migrated_to, fixture.next.schema);
+    assert.notEqual(evidence.pid, gateway.pid, "the old Gateway crashed, not the candidate");
+    assert.equal(verification.rollbackOutcome.status, "succeeded");
+    const expectedSchema = {
+      schema_version: fixture.next.agentSchema,
+      min_reader: agentBefore.schema.min_reader,
+    };
+    const { dev, ino } = agentBefore;
+    assert.deepEqual(
+      evidence.agent.schema,
+      expectedSchema,
+      "Candidate did not commit the agent migration at the old reader floor",
+    );
+    assert.equal(
+      evidence.agent.added,
+      true,
+      "Candidate did not create the additive table before crashing",
+    );
+    assert.deepEqual(
+      { dev: evidence.agent.dev, ino: evidence.agent.ino },
+      { dev, ino },
+      "Candidate replaced the live agent file",
+    );
+    assert.deepEqual(evidence.agent.images, [], "Additive agent migration copied a rollback image");
+    assert.deepEqual(
+      evidence.agent.restoreEntries,
+      [],
+      "Additive agent migration registered a rollback action",
+    );
+    assert.deepEqual(agentIdentity(), { dev, ino }, "Rollback replaced the live agent file");
+    assert.deepEqual(
+      { ...agentSchema() },
+      expectedSchema,
+      "Rollback did not retain the candidate agent schema",
+    );
+    assert.deepEqual(
+      agentRows(agentBefore.sessionId),
+      agentBefore.rows,
+      "Rollback did not preserve the original agent rows",
+    );
+  }
   const releasePrefix = path.join(state, "git-install");
   const trial = JSON.parse(fs.readFileSync(path.join(releasePrefix, "releases", ".trial"), "utf8"));
-  assert.equal(trial.phase, "committed");
+  assert.equal(trial.phase, crash ? "rolled-back" : "committed");
   assert.equal(trial.buildId, fixture.next.buildId);
   const previous = path.resolve(releasePrefix, trial.previous);
   assert(fs.existsSync(path.join(previous, "openclaw.mjs")), "previous release was not retained");
@@ -427,6 +554,52 @@ try {
     JSON.parse(fs.readFileSync(path.join(selected, "dist", "build-info.json"), "utf8")).buildId,
     expected.buildId,
   );
+  if (agentBefore) {
+    const appended = await gatewayCall(previous, "chat.inject", {
+      sessionKey: agentSession,
+      message: "Written after rollback",
+    });
+    assert(
+      appended.ok && appended.messageId,
+      "Previous build could not write to the migrated agent store",
+    );
+    const history = await gatewayCall(previous, "chat.history", {
+      sessionKey: agentSession,
+      limit: 20,
+    });
+    assert.equal(history.sessionId, agentBefore.sessionId);
+    assert(
+      JSON.stringify(history.messages).includes("Original agent row"),
+      "Previous build could not read the original row",
+    );
+    assert(
+      JSON.stringify(history.messages).includes("Written after rollback"),
+      "Previous build could not read its new row",
+    );
+    assert.deepEqual(
+      agentIdentity(),
+      { dev: agentBefore.dev, ino: agentBefore.ino },
+      "Previous writer replaced the agent file",
+    );
+    const rows = agentRows(agentBefore.sessionId);
+    assert.deepEqual(
+      rows.slice(0, agentBefore.rows.length),
+      agentBefore.rows,
+      "Previous writer changed original rows",
+    );
+    assert(
+      rows
+        .slice(agentBefore.rows.length)
+        .some(({ event_json }) => event_json.includes("Written after rollback")),
+      "Previous build did not persist its write in the same file",
+    );
+    const file = "crash-after-migration.json";
+    const evidence = JSON.parse(fs.readFileSync(path.join(path.dirname(database), file), "utf8"));
+    save(file, {
+      ...evidence,
+      agentRollback: { before: agentBefore, after: rows, messageId: appended.messageId },
+    });
+  }
   assert(
     fs
       .readFileSync(path.join(artifacts, "gateway.log"), "utf8")
@@ -457,11 +630,20 @@ try {
     if (fs.existsSync(source)) {
       const destination = path.join(artifacts, "trial.json");
       fs.copyFileSync(source, destination);
-      // The isolated container owns the copy; the product's live trial stays 0600.
       fs.chmodSync(destination, 0o644);
     }
   } catch (captureError) {
     console.error(`Could not preserve trial.json: ${captureError.message}`);
+  }
+  try {
+    const source = path.join(path.dirname(database), "crash-after-migration.json");
+    if (fs.existsSync(source)) {
+      const destination = path.join(artifacts, "crash-after-migration.json");
+      fs.copyFileSync(source, destination);
+      fs.chmodSync(destination, 0o644);
+    }
+  } catch (captureError) {
+    console.error(`Could not preserve crash-after-migration.json: ${captureError.message}`);
   }
   try {
     save(
@@ -477,7 +659,7 @@ try {
     save("summary.json", {
       head: fixture.previous.commit,
       status: "failed",
-      case: "healthy",
+      case: crash ? "crash" : "healthy",
       ready: await ready(),
       error: error.message,
       servingSchema: readDatabase(
@@ -489,7 +671,6 @@ try {
     console.error(`Could not preserve update state: ${captureError.message}`);
   }
   try {
-    // The foreground launcher inherits Gateway stdout/stderr: this is their shared journal.
     fs.writeFileSync(
       path.join(artifacts, "gateway-launcher.log"),
       fs.readFileSync(path.join(artifacts, "gateway.log")).subarray(-65536),

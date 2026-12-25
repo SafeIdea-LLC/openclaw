@@ -37,7 +37,6 @@ function hasRetainedManagedCatalog(
   );
 }
 
-/** Native declarations outlive executors while child work or completion delivery owns the parent. */
 export async function loadCodexAttemptNativeToolCatalog(
   params: Omit<Parameters<typeof loadCodexNativeToolCatalog>[0], "binding" | "client"> & {
     binding: CodexAppServerThreadBinding | undefined;
@@ -61,10 +60,6 @@ export async function loadCodexAttemptNativeToolCatalog(
       await params.releaseClient(client);
     }
   }
-  // Managed ephemeral threads have no rollout. Their retained live owner already
-  // enforces creation-policy stability without recovering declarations from disk.
-  // Restricted discovery threads may not have accepted a turn or materialized
-  // metadata yet; the lifecycle owns their transition to a normal conversation.
   if (
     binding.restrictedThreadConfigFingerprint ||
     params.ephemeral ||
@@ -89,7 +84,6 @@ export async function loadCodexAttemptNativeToolCatalog(
   }
 }
 
-/** Pinned serde omits empty catalogs and false deferLoading; declarations remain native-owned. */
 export function parseCodexNativeToolCatalog(
   metadata: unknown,
   threadId: string,
@@ -118,8 +112,10 @@ export function parseCodexNativeToolCatalog(
       typeof value.description !== "string" ||
       !isJsonObject(value.inputSchema) ||
       (value.deferLoading !== undefined && typeof value.deferLoading !== "boolean") ||
-      Object.keys(value).some(
-        (key) => !["type", "name", "description", "inputSchema", "deferLoading"].includes(key),
+      Object.keys(value).some((key) =>
+        key === "outputSchema"
+          ? value.outputSchema !== null
+          : !["type", "name", "description", "inputSchema", "deferLoading"].includes(key),
       ) ||
       names.has(value.name) ||
       names.size >= 2000
@@ -163,7 +159,6 @@ export function parseCodexNativeToolCatalog(
   return tools;
 }
 
-/** Existing supervised bindings identify data, never authorize an executor or a new adoption. */
 export async function loadCodexNativeToolCatalog(params: {
   client: CodexAppServerClient;
   binding: CodexAppServerThreadBinding;

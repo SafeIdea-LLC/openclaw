@@ -28,7 +28,6 @@ it.each(["direct", "nested"] as const)(
     );
     await h.finishResponse();
     h.controller.recordDynamicToolResult(terminalYieldResult(true));
-    // The native handler's item completion precedes recording the model-visible output.
     await h.notify({
       method: "item/completed",
       params: {
@@ -44,6 +43,18 @@ it.each(["direct", "nested"] as const)(
     await h.notifyRawItem({ ...output, call_id: "unrelated" });
     await yieldImmediate();
     expect(h.request).not.toHaveBeenCalled();
+
+    for (const foreignScope of [
+      { ...scope, threadId: "other-thread" },
+      { ...scope, turnId: "other-turn" },
+    ]) {
+      h.controller.recordModelResponseNotification({
+        method: "rawResponseItem/completed",
+        params: { ...foreignScope, item: output },
+      });
+      await yieldImmediate();
+      expect(h.request).not.toHaveBeenCalled();
+    }
 
     await h.notifyRawItem(output);
     await yieldImmediate();

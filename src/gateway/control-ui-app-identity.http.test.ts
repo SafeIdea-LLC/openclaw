@@ -24,7 +24,6 @@ beforeAll(async () => {
   await fs.writeFile(path.join(root, "manifest.webmanifest"), '{"name":"OpenClaw Control"}');
 });
 
-// Exercise the HTTP owner without a listener or a proxy-dependent network client.
 async function requestResource(
   url: string,
   init: { method?: string; headers?: Record<string, string> } = {},

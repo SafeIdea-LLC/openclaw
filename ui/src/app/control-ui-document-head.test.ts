@@ -10,12 +10,14 @@ afterEach(() => {
     node.remove();
   }
   document.documentElement.removeAttribute("data-openclaw-app-identity");
+  document.documentElement.removeAttribute("data-openclaw-app-icon");
   initializeControlUiDocumentHead();
 });
 
 describe("Control UI document identity", () => {
   it("preserves server-owned manifest and icons while binding favicon controls", () => {
     document.documentElement.setAttribute("data-openclaw-app-identity", "true");
+    document.documentElement.setAttribute("data-openclaw-app-icon", "true");
     for (const [id, rel, href] of [
       ["openclaw-favicon-svg", "icon", "/control/app-icon-32.png?v=identity"],
       ["openclaw-favicon-png", "icon", "/control/app-icon-32.png?v=identity"],
@@ -41,6 +43,13 @@ describe("Control UI document identity", () => {
     ]);
     expect(controlUiDocumentHead().favicons).toEqual(nodes.slice(0, 2));
     expect(nodes[0].getAttribute("type")).toBe("image/png");
+    expect(controlUiDocumentHead().appleTouchIcon?.defaultHref).toBe(
+      new URL("/control/app-icon-180.png?v=identity", document.baseURI).href,
+    );
+    nodes[0].setAttribute("href", "data:image/png;base64,personal");
+    expect(controlUiDocumentHead().appFaviconHref).toBe(
+      new URL("/control/app-icon-32.png?v=identity", document.baseURI).href,
+    );
   });
 
   it("resolves the bundled manifest when app identity is absent", () => {
@@ -54,5 +63,6 @@ describe("Control UI document identity", () => {
     nodes.push(link);
     initializeControlUiDocumentHead();
     expect(link.getAttribute("href")).toBe("/manifest.webmanifest");
+    expect(controlUiDocumentHead().appFaviconHref).toBeUndefined();
   });
 });
