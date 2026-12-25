@@ -387,11 +387,12 @@ jobs:
 
       - name: Qualify frozen exact package in secretless containers
         run: |
-          python3 .si-harness/si/package-probe-ci/run-ci-v2.py \
+          python3 .si-harness/si/package-probe-ci/run-ci-v3.py \
             --source "$GITHUB_WORKSPACE" \
             --archive "$RUNNER_TEMP/si-resolved-candidate/openclaw-current.tgz" \
             --identity "$RUNNER_TEMP/si-candidate-input/evidence/package-identity.json" \
             --support "$GITHUB_WORKSPACE/.si-harness/si/package-probe" \
+            --branding-support "$GITHUB_WORKSPACE/.si-harness/si/branding-package-probe" \
             --evidence "$RUNNER_TEMP/si-package-probe"
 
       - name: Summarize bounded diagnostics even after a failed probe step
@@ -429,6 +430,14 @@ jobs:
             ${{ runner.temp }}/si-package-probe/proof/identity-runtime.json
             ${{ runner.temp }}/si-package-probe/proof/identity-selected.json
             ${{ runner.temp }}/si-package-probe/proof/identity-runtime-final.json
+            ${{ runner.temp }}/si-package-probe/browser-image-inputs.json
+            ${{ runner.temp }}/si-package-probe/proof/branding-attempt-01/*.exit
+            ${{ runner.temp }}/si-package-probe/proof/branding-attempt-01/input.json
+            ${{ runner.temp }}/si-package-probe/proof/branding-attempt-01/qualification.json
+            ${{ runner.temp }}/si-package-probe/proof/branding-attempt-01/result.json
+            ${{ runner.temp }}/si-package-probe/proof/branding-attempt-01/artifacts/**/*.png
+            ${{ runner.temp }}/si-package-probe/proof/branding-attempt-01/artifacts/**/*annotations.json
+            ${{ runner.temp }}/si-package-probe/proof/branding-attempt-01/artifacts/**/served-manifest.json
           if-no-files-found: warn
           retention-days: 14
 
@@ -448,10 +457,12 @@ jobs:
           package-manager-cache: false
       - name: Validate harness syntax and formatting
         run: |
-          npx --yes --package=oxfmt@0.74.0 oxfmt --check .github/workflows/si-release.yml si/package-probe/*.mjs si/package-probe/README.md si/package-probe-ci/README.md
-          for file in si/package-probe/*.mjs; do node --check "$file"; done
+          npx --yes --package=oxfmt@0.74.0 oxfmt --check .github/workflows/si-release.yml si/package-probe/*.mjs si/package-probe/README.md si/package-probe-ci/README.md si/branding-package-probe/*.{mjs,ts,md}
+          for file in si/package-probe/*.mjs si/branding-package-probe/*.mjs; do node --check "$file"; done
           bash -n si/package-probe/run.sh
           bash -n si/package-probe/prepare-tls.sh
+          bash -n si/branding-package-probe/run.sh
+          bash -n si/branding-package-probe/ci-invocation.fragment.sh
           python3 - <<'PYCODE'
           import ast
           from pathlib import Path
