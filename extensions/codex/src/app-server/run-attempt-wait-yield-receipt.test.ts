@@ -275,6 +275,10 @@ it("does not confirm held output on reasoning while accepted yield drains", asyn
   await h.finishResponse();
   h.controller.scheduleTerminalDynamicToolReleaseCheck();
   await tick();
+  expect(h.state.completed).toBe(false);
+  expect(f.receipts.received("first")).toBe(false);
+  await output(h, "extra");
+  await tick();
   expect(h.state.completed).toBe(true);
   expect(f.receipts.received("first")).toBe(false);
 });
